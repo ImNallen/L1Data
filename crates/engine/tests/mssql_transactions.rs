@@ -6,6 +6,7 @@ use futures_util::{FutureExt, future::BoxFuture};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::broadcast::error::TryRecvError;
 
 struct Harness {
     engine: Arc<Engine>,
@@ -126,6 +127,26 @@ impl Harness {
         let state = self.run(tab, sql).await;
         assert!(matches!(state.run, RunState::Finished { outcome: RunOutcome::Ok, .. }), "{sql}: {:?}", state.run);
         state
+    }
+
+    async fn notices(&self, tab: TabId, sql: &str) -> (ConsoleState, Vec<String>) {
+        let mut events = self.engine.subscribe();
+        let state = self.run(tab, sql).await;
+        let RunState::Finished { run_id, .. } = state.run else { unreachable!() };
+        let mut notices = Vec::new();
+        loop {
+            match events.try_recv() {
+                Ok(AppEvent::ConsoleOutput { tab_id, entries }) if tab_id == tab => {
+                    notices.extend(entries.into_iter().filter(|e| e.run_id == run_id).filter_map(|e| match e.body {
+                        OutputBody::Notice { severity, message, .. } => Some(format!("{severity}: {message}")),
+                        _ => None,
+                    }))
+                }
+                Ok(_) => {}
+                Err(TryRecvError::Empty) => return (state, notices),
+                Err(e) => panic!("{e}"),
+            }
+        }
     }
 
     async fn scalar(&self, tab: TabId, sql: &str) -> String {
@@ -427,4 +448,106 @@ async fn cancellation_does_not_claim_committed_work_was_rolled_back() {
             assert_eq!(h.scalar(h.observer, &format!("SELECT n FROM [{}]", h.table)).await, expected);
         }
     }.boxed()).await;
+}
+
+const TRIGGER_COMMIT: &str = "WARNING: Server code such as a trigger committed the transaction during this batch, so Rollback cannot undo the writes made before that commit. A new transaction is open.";
+
+#[tokio::test]
+async fn a_trigger_that_commits_inside_a_held_transaction_warns_and_the_tab_stays_open() {
+    check(|h| {
+        async move {
+            let trigger = h.object("TRIGGER");
+            h.ok(h.observer, &format!("CREATE TRIGGER dbo.[{trigger}] ON dbo.[{}] AFTER UPDATE AS BEGIN SET NOCOUNT ON; COMMIT TRANSACTION; BEGIN TRANSACTION; END", h.table)).await;
+            let (state, notices) = h.notices(h.tab, "BEGIN TRANSACTION").await;
+            transaction(&state, 1);
+            assert!(notices.is_empty(), "{notices:?}");
+            let (state, notices) = h.notices(h.tab, &format!("UPDATE dbo.[{}] SET n=2 WHERE id=1", h.table)).await;
+            assert!(matches!(state.run, RunState::Finished { outcome: RunOutcome::Ok, .. }), "{:?}", state.run);
+            transaction(&state, 1);
+            assert_eq!(notices, [TRIGGER_COMMIT]);
+            h.engine.console_rollback(h.tab).await.unwrap();
+            assert_eq!(h.scalar(h.observer, &format!("SELECT n FROM dbo.[{}]", h.table)).await, "2", "Rollback undid a trigger-committed write");
+            let (state, notices) = h.notices(h.tab, &format!("BEGIN TRANSACTION; UPDATE dbo.[{}] SET n=3 WHERE 1=0", h.table)).await;
+            transaction(&state, 1);
+            assert_eq!(notices, [TRIGGER_COMMIT], "A statement trigger fires for no rows");
+            h.engine.console_rollback(h.tab).await.unwrap();
+            let (state, notices) = h.notices(h.tab, &format!("UPDATE dbo.[{}] SET n=4 WHERE id=1", h.table)).await;
+            transaction(&state, 0);
+            assert!(notices.is_empty(), "Auto-commit held no transaction for the trigger to take: {notices:?}");
+        }
+        .boxed()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_commit_the_batch_may_skip_warns_when_a_trigger_commits() {
+    check(|h| {
+        async move {
+            let trigger = h.object("TRIGGER");
+            h.ok(h.observer, &format!("CREATE TRIGGER dbo.[{trigger}] ON dbo.[{}] AFTER UPDATE AS BEGIN SET NOCOUNT ON; COMMIT TRANSACTION; BEGIN TRANSACTION; END", h.table)).await;
+            let (state, notices) =
+                h.notices(h.tab, &format!("BEGIN TRANSACTION; UPDATE dbo.[{}] SET n=2 WHERE id=1; IF 1=0 COMMIT", h.table)).await;
+            assert!(matches!(state.run, RunState::Finished { outcome: RunOutcome::Ok, .. }), "{:?}", state.run);
+            transaction(&state, 1);
+            assert_eq!(
+                notices,
+                ["WARNING: The transaction was committed during this batch. If a trigger or procedure committed it, Rollback cannot undo the writes made before that commit. A new transaction is open."]
+            );
+            h.engine.console_rollback(h.tab).await.unwrap();
+            assert_eq!(h.scalar(h.observer, &format!("SELECT n FROM dbo.[{}]", h.table)).await, "2", "Rollback undid a trigger-committed write");
+        }
+        .boxed()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_batch_own_commit_and_rollback_are_notices_and_a_batch_without_a_transaction_logs_none() {
+    check(|h| {
+        async move {
+            let name = h.procedure();
+            h.ok(h.observer, &format!("CREATE PROCEDURE dbo.[{name}] AS BEGIN BEGIN TRANSACTION; UPDATE dbo.[{}] SET n=n+1; COMMIT TRANSACTION END", h.table)).await;
+            for (sql, depth, expected) in [
+                (format!("UPDATE dbo.[{}] SET n=2; SELECT n FROM dbo.[{}]", h.table, h.table), 0, vec![]),
+                (format!("EXEC dbo.[{name}]"), 0, vec![]),
+                (format!("BEGIN TRANSACTION; UPDATE dbo.[{}] SET n=5", h.table), 1, vec![]),
+                ("COMMIT TRANSACTION; BEGIN TRANSACTION".into(), 1, vec!["NOTICE: Transaction committed. A new transaction is open."]),
+                ("IF @@TRANCOUNT > 0 ROLLBACK".into(), 0, vec!["WARNING: The transaction was rolled back during this batch, so its writes were undone."]),
+                (format!("BEGIN TRANSACTION; UPDATE dbo.[{}] SET n=6; COMMIT", h.table), 0, vec!["NOTICE: Transaction committed."]),
+            ] {
+                let (state, notices) = h.notices(h.tab, &sql).await;
+                assert!(matches!(state.run, RunState::Finished { outcome: RunOutcome::Ok, .. }), "{sql}: {:?}", state.run);
+                transaction(&state, depth);
+                assert_eq!(notices, expected, "{sql}");
+            }
+            assert_eq!(h.scalar(h.observer, &format!("SELECT n FROM dbo.[{}]", h.table)).await, "6");
+        }
+        .boxed()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_xact_abort_error_inside_a_transaction_warns_that_it_rolled_back_and_the_tab_goes_idle() {
+    check(|h| {
+        async move {
+            let (state, notices) = h
+                .notices(h.tab, &format!("SET XACT_ABORT ON; BEGIN TRANSACTION; UPDATE dbo.[{}] SET n=2", h.table))
+                .await;
+            transaction(&state, 1);
+            assert!(notices.is_empty(), "{notices:?}");
+            let (state, notices) = h.notices(h.tab, "SELECT 1/0").await;
+            assert!(matches!(state.run, RunState::Finished { outcome: RunOutcome::Failed, .. }), "{:?}", state.run);
+            transaction(&state, 0);
+            assert_eq!(
+                notices,
+                ["WARNING: SQL Server rolled back the transaction during this batch, so its writes were undone."]
+            );
+            assert_eq!(h.scalar(h.observer, &format!("SELECT n FROM dbo.[{}]", h.table)).await, "1");
+            h.ok(h.tab, "SET XACT_ABORT OFF").await;
+        }
+        .boxed()
+    })
+    .await;
 }

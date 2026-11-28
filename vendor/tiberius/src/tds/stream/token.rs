@@ -387,10 +387,17 @@ where
             TokenEnvChange::BeginTransaction(desc) => {
                 self.conn.context_mut().set_transaction_descriptor(desc);
             }
-            TokenEnvChange::CommitTransaction
-            | TokenEnvChange::RollbackTransaction
-            | TokenEnvChange::DefectTransaction => {
-                self.conn.context_mut().set_transaction_descriptor([0; 8]);
+            TokenEnvChange::CommitTransaction => {
+                let context = self.conn.context_mut();
+                context.set_transaction_descriptor([0; 8]);
+                let ends = &mut context.transaction_ends;
+                ends.committed = ends.committed.saturating_add(1);
+            }
+            TokenEnvChange::RollbackTransaction | TokenEnvChange::DefectTransaction => {
+                let context = self.conn.context_mut();
+                context.set_transaction_descriptor([0; 8]);
+                let ends = &mut context.transaction_ends;
+                ends.rolled_back = ends.rolled_back.saturating_add(1);
             }
             TokenEnvChange::Ignored(
                 crate::tds::codec::EnvChangeTy::EnlistDTCTransaction

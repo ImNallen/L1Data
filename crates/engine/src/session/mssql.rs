@@ -18,9 +18,10 @@ use super::{QueryEvent, QueryStream, error};
 use crate::connection::{CONNECT_TIMEOUT, ConnectParams};
 use crate::entra::AzCli;
 use crate::model::*;
+use crate::sql::tsql::{TransactionControl, transaction_control};
 use futures_util::{StreamExt, TryStreamExt};
 use std::time::Duration;
-use tiberius::{AuthMethod, Client, Config, EncryptionLevel, QueryItem};
+use tiberius::{AuthMethod, Client, Config, EncryptionLevel, QueryItem, TransactionEnds};
 use tokio::sync::watch;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
@@ -255,6 +256,7 @@ impl MsSession {
         Box::pin(async_stream::stream! {
             let Some(client) = self.client.take() else { yield Err(error(self.closed_reason().unwrap_or_else(|| "SQL Server session is retired".into()))); return; };
             let database = self.database.clone();
+            let before = self.txn;
             let mut cancel = self.cancel.subscribe();
             let mut lease = Lease { owner: self, client: Some(client) };
             if *cancel.borrow() != 0 {
@@ -305,10 +307,17 @@ impl MsSession {
             let observed = if *cancel.borrow() != 0 {
                 Err(error("Cancelled after SQL Server execution"))
             } else {
-                observe(lease.client(), &database)
+                observe_ends(lease.client(), &database)
             };
             match observed {
-                Ok(txn) => lease.restore(txn),
+                Ok((txn, ends)) => {
+                    lease.restore(txn);
+                    if ends != TransactionEnds::default()
+                        && let Some(notice) = transaction_notice(ends, transaction_control(sql), before, txn)
+                    {
+                        yield Ok(QueryEvent::Notice(notice));
+                    }
+                }
                 Err(e) => {
                     let _ = tokio::time::timeout(ATTENTION_TIMEOUT, lease.client().cancel_query()).await;
                     lease.retire(e.message.clone());
@@ -422,6 +431,10 @@ fn notice(info: &tiberius::TokenInfo) -> OutputBody {
 }
 
 fn observe(client: &TdsClient, database: &str) -> Result<TxnState, QueryError> {
+    observe_ends(client, database).map(|(txn, _)| txn)
+}
+
+fn observe_ends(client: &TdsClient, database: &str) -> Result<(TxnState, TransactionEnds), QueryError> {
     let state = client.session_state().map_err(query_error)?;
     let actual = state.database;
     if actual != database {
@@ -429,7 +442,67 @@ fn observe(client: &TdsClient, database: &str) -> Result<TxnState, QueryError> {
             "Execution database changed to {actual}. The session was retired; select a database through the tab target."
         )));
     }
-    Ok(transaction(state.has_transaction))
+    Ok((transaction(state.has_transaction), state.transaction_ends))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Ender {
+    Nobody,
+    /// The batch's own `COMMIT` or `ROLLBACK`, in a batch without control flow that could skip it.
+    Batch,
+    /// The batch has its own `COMMIT` or `ROLLBACK`, but control flow means it may not have run.
+    Unknown,
+    Server,
+}
+
+fn transaction_notice(
+    ends: TransactionEnds,
+    typed: TransactionControl,
+    before: TxnState,
+    after: TxnState,
+) -> Option<OutputBody> {
+    let user_transaction = before == TxnState::Open || after == TxnState::Open || typed.any();
+    let ender = |ended: u32, keyword: bool| match (ended > 0, keyword, typed.branches, user_transaction) {
+        (false, ..) | (true, false, _, false) => Ender::Nobody,
+        (true, true, false, _) => Ender::Batch,
+        (true, true, true, _) => Ender::Unknown,
+        (true, false, _, true) => Ender::Server,
+    };
+    let kinds = [
+        (
+            ender(ends.committed, typed.commit),
+            "Transaction committed.",
+            "The transaction was committed during this batch. If a trigger or procedure committed it, Rollback cannot undo the writes made before that commit.",
+            "Server code such as a trigger committed the transaction during this batch, so Rollback cannot undo the writes made before that commit.",
+        ),
+        (
+            ender(ends.rolled_back, typed.rollback),
+            "Transaction rolled back.",
+            "The transaction was rolled back during this batch, so its writes were undone.",
+            "SQL Server rolled back the transaction during this batch, so its writes were undone.",
+        ),
+    ];
+    let mut sentences: Vec<&str> = kinds
+        .iter()
+        .filter_map(|&(ender, batch, unknown, server)| match ender {
+            Ender::Nobody => None,
+            Ender::Batch => Some(batch),
+            Ender::Unknown => Some(unknown),
+            Ender::Server => Some(server),
+        })
+        .collect();
+    if sentences.is_empty() {
+        return None;
+    }
+    if after == TxnState::Open {
+        sentences.push("A new transaction is open.");
+    }
+    let warned = kinds.iter().any(|&(ender, ..)| matches!(ender, Ender::Unknown | Ender::Server));
+    Some(OutputBody::Notice {
+        severity: if warned { "WARNING" } else { "NOTICE" }.into(),
+        message: sentences.join(" "),
+        detail: None,
+    })
 }
 
 fn transaction(has_transaction: bool) -> TxnState {
@@ -455,6 +528,92 @@ impl MsSession {
     pub(super) fn retire(&mut self, reason: String) {
         self.closed.send_replace(Some(reason));
         self.client.take();
+    }
+}
+
+#[cfg(test)]
+mod transaction_notice_tests {
+    use super::*;
+    use TxnState::{Idle, Open};
+
+    fn logged(ends: (u32, u32), sql: &str, before: TxnState, after: TxnState) -> Option<String> {
+        let ends = TransactionEnds { committed: ends.0, rolled_back: ends.1 };
+        transaction_notice(ends, transaction_control(sql), before, after).map(|body| match body {
+            OutputBody::Notice { severity, message, .. } => format!("{severity}: {message}"),
+            body => panic!("{body:?}"),
+        })
+    }
+
+    #[test]
+    fn server_ends_of_a_held_transaction_warn_and_the_batch_own_ends_are_notices() {
+        let commit = "Server code such as a trigger committed the transaction during this batch, so Rollback cannot undo the writes made before that commit.";
+        let rollback = "SQL Server rolled back the transaction during this batch, so its writes were undone.";
+        let warning = |message: String| Some(format!("WARNING: {message}"));
+        let notice = |message: &str| Some(format!("NOTICE: {message}"));
+        let open = "A new transaction is open.";
+        let maybe_commit = "The transaction was committed during this batch. If a trigger or procedure committed it, Rollback cannot undo the writes made before that commit.";
+        let maybe_rollback = "The transaction was rolled back during this batch, so its writes were undone.";
+        let try_catch =
+            "BEGIN TRY BEGIN TRANSACTION; UPDATE t SET n = 1; COMMIT END TRY BEGIN CATCH ROLLBACK END CATCH";
+        for (ends, sql, before, after, expected) in [
+            ((0, 0), "UPDATE t SET n = 1", Open, Open, None),
+            ((1, 0), "UPDATE t SET n = 1", Open, Open, warning(format!("{commit} {open}"))),
+            ((1, 0), "BEGIN TRANSACTION; UPDATE t SET n = 1", Idle, Open, warning(format!("{commit} {open}"))),
+            ((1, 0), "UPDATE t SET n = 1", Open, Idle, warning(commit.into())),
+            ((0, 1), "SELECT 1/0", Open, Idle, warning(rollback.into())),
+            ((1, 1), "EXEC p", Open, Idle, warning(format!("{commit} {rollback}"))),
+            (
+                (1, 1),
+                "BEGIN TRANSACTION; UPDATE t SET n = 1; ROLLBACK",
+                Idle,
+                Idle,
+                warning(format!("{commit} Transaction rolled back.")),
+            ),
+            (
+                (0, 1),
+                "BEGIN TRANSACTION; INSERT t VALUES (1); SELECT 1/0; COMMIT",
+                Idle,
+                Idle,
+                warning(rollback.into()),
+            ),
+            ((1, 0), "COMMIT", Open, Idle, notice("Transaction committed.")),
+            (
+                (1, 0),
+                "COMMIT; BEGIN TRANSACTION",
+                Open,
+                Open,
+                notice("Transaction committed. A new transaction is open."),
+            ),
+            ((0, 1), "IF @@TRANCOUNT > 0 ROLLBACK", Open, Idle, warning(maybe_rollback.into())),
+            (
+                (1, 0),
+                "BEGIN TRANSACTION; UPDATE t SET n = 2; IF 1=0 COMMIT",
+                Idle,
+                Open,
+                warning(format!("{maybe_commit} {open}")),
+            ),
+            ((0, 1), "SAVE TRAN s; UPDATE t SET n = 1; ROLLBACK TRAN s", Open, Idle, warning(rollback.into())),
+            (
+                (1, 0),
+                "SAVE TRAN s; UPDATE t SET n = 1; ROLLBACK TRAN s",
+                Open,
+                Open,
+                warning(format!("{commit} {open}")),
+            ),
+            ((1, 0), try_catch, Idle, Idle, warning(maybe_commit.into())),
+            ((0, 1), try_catch, Idle, Idle, warning(maybe_rollback.into())),
+            (
+                (1, 0),
+                "BEGIN TRANSACTION; UPDATE t SET n = CASE WHEN n > 0 THEN 1 ELSE 2 END; COMMIT",
+                Idle,
+                Idle,
+                notice("Transaction committed."),
+            ),
+            ((1, 0), "EXEC p", Idle, Idle, None),
+            ((0, 1), "UPDATE t SET n = 1", Idle, Idle, None),
+        ] {
+            assert_eq!(logged(ends, sql, before, after), expected, "{ends:?} {sql} {before:?} {after:?}");
+        }
     }
 }
 

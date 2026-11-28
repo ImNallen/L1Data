@@ -89,10 +89,22 @@ pub struct SessionState<'a> {
     /// Whether the server has an outstanding transaction descriptor.
     /// Nesting depth and committability are not supplied by this protocol state.
     pub has_transaction: bool,
+    /// The transactions the latest response ended.
+    pub transaction_ends: TransactionEnds,
     /// The session identifier from the server's response packet header.
     pub server_process_id: u16,
     /// Major version, minor version, and build from LOGINACK.
     pub server_version: (u8, u8, u16),
+}
+
+/// The transaction ENVCHANGEs in the latest response, counted from when its request was sent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TransactionEnds {
+    /// CommitTransaction changes.
+    pub committed: u32,
+    /// RollbackTransaction changes, and DefectTransaction changes, which also leave this
+    /// session without its transaction.
+    pub rolled_back: u32,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin + Send> Client<S> {
@@ -112,6 +124,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Client<S> {
         Ok(SessionState {
             database: context.database.as_deref().ok_or_else(missing)?,
             has_transaction: context.transaction_descriptor() != [0; 8],
+            transaction_ends: context.transaction_ends,
             server_process_id: context.server_process_id.ok_or_else(missing)?,
             server_version: context.server_version.ok_or_else(missing)?,
         })

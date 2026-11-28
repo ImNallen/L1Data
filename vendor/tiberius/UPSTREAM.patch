@@ -72,7 +72,7 @@
  optional = true
 --- a/src/client.rs
 +++ b/src/client.rs
-@@ -81,7 +81,42 @@
+@@ -81,7 +81,55 @@
      pub(crate) connection: Connection<S>,
  }
  
@@ -84,10 +84,22 @@
 +    /// Whether the server has an outstanding transaction descriptor.
 +    /// Nesting depth and committability are not supplied by this protocol state.
 +    pub has_transaction: bool,
++    /// The transactions the latest response ended.
++    pub transaction_ends: TransactionEnds,
 +    /// The session identifier from the server's response packet header.
 +    pub server_process_id: u16,
 +    /// Major version, minor version, and build from LOGINACK.
 +    pub server_version: (u8, u8, u16),
++}
++
++/// The transaction ENVCHANGEs in the latest response, counted from when its request was sent.
++#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
++pub struct TransactionEnds {
++    /// CommitTransaction changes.
++    pub committed: u32,
++    /// RollbackTransaction changes, and DefectTransaction changes, which also leave this
++    /// session without its transaction.
++    pub rolled_back: u32,
 +}
 +
  impl<S: AsyncRead + AsyncWrite + Unpin + Send> Client<S> {
@@ -107,6 +119,7 @@
 +        Ok(SessionState {
 +            database: context.database.as_deref().ok_or_else(missing)?,
 +            has_transaction: context.transaction_descriptor() != [0; 8],
++            transaction_ends: context.transaction_ends,
 +            server_process_id: context.server_process_id.ok_or_else(missing)?,
 +            server_version: context.server_version.ok_or_else(missing)?,
 +        })
@@ -115,7 +128,7 @@
      /// Uses an instance of [`Config`] to specify the connection
      /// options required to connect to the database using an established
      /// tcp connection
-@@ -229,10 +264,7 @@
+@@ -229,10 +277,7 @@
              .await?;
  
          let ts = TokenStream::new(&mut self.connection);
@@ -127,7 +140,7 @@
      }
  
      /// Execute multiple queries, delimited with `;` and return multiple result
-@@ -288,10 +320,7 @@
+@@ -288,10 +333,7 @@
  
          let ts = TokenStream::new(&mut self.connection);
  
@@ -141,7 +154,23 @@
      /// Execute a `BULK INSERT` statement, efficiently storing a large number of
 --- a/src/client/connection.rs
 +++ b/src/client/connection.rs
-@@ -1210,6 +1210,9 @@
+@@ -371,6 +371,7 @@
+     ) -> crate::Result<()> {
+         self.ensure_not_poisoned()?;
+         self.flushed = false;
++        self.context.transaction_ends = Default::default();
+         let packet_size = (self.context.packet_size() as usize) - HEADER_BYTES;
+ 
+         // Frame the login into zeroizable packets off the shared `BytesMut`
+@@ -411,6 +412,7 @@
+         data: BytesMut,
+     ) -> crate::Result<()> {
+         self.flushed = false;
++        self.context.transaction_ends = Default::default();
+ 
+         let packet = Packet::new(header, data);
+         self.transport.send(packet).await?;
+@@ -1210,6 +1212,9 @@
  
          match ready!(this.transport.try_poll_next_unpin(cx)) {
              Some(Ok(packet)) => {
@@ -158,7 +187,7 @@
  
  pub use bulk_options::{ColumnOrderHint, SortOrder, SqlBulkCopyOption, SqlBulkCopyOptions};
 -pub use client::{AuthMethod, Client, Config, ConfigBuilder};
-+pub use client::{AuthMethod, Client, Config, ConfigBuilder, SessionState};
++pub use client::{AuthMethod, Client, Config, ConfigBuilder, SessionState, TransactionEnds};
  pub use command::{Command, SqlTableData, SqlTableDataRow, TableValue, TableValueRow};
  pub(crate) use error::Error;
  pub use from_sql::{FromSql, FromSqlOwned};
@@ -483,7 +512,13 @@
  
 --- a/src/tds/context.rs
 +++ b/src/tds/context.rs
-@@ -10,6 +10,10 @@
+@@ -1,4 +1,5 @@
+ use super::codec::*;
++use crate::client::TransactionEnds;
+ use std::collections::HashMap;
+ use std::sync::Arc;
+ use std::time::Duration;
+@@ -10,6 +11,11 @@
      packet_size: u32,
      packet_id: u8,
      transaction_desc: [u8; 8],
@@ -491,10 +526,11 @@
 +    pub(crate) server_process_id: Option<u16>,
 +    pub(crate) server_version: Option<(u8, u8, u16)>,
 +    pub(crate) session_state_observable: bool,
++    pub(crate) transaction_ends: TransactionEnds,
      last_meta: Option<Arc<TokenColMetaData<'static>>>,
      /// Metadata for COMPUTE (BY) result sets (`ALTMETADATA`), keyed by the
      /// COMPUTE clause id that the matching `ALTROW` rows refer back to.
-@@ -45,6 +49,10 @@
+@@ -45,6 +51,11 @@
              packet_size: 4096,
              packet_id: 0,
              transaction_desc: [0; 8],
@@ -502,6 +538,7 @@
 +            server_process_id: None,
 +            server_version: None,
 +            session_state_observable: true,
++            transaction_ends: TransactionEnds::default(),
              last_meta: None,
              alt_metas: HashMap::new(),
              spn: None,
@@ -773,10 +810,27 @@
              TokenEnvChange::PacketSize { new: new_size, .. } => {
                  // MS-TDS: a negotiated packet size must be within 512..=32767.
                  // Reject an out-of-range value from the server: the subsequent
-@@ -392,6 +392,10 @@
-             | TokenEnvChange::DefectTransaction => {
-                 self.conn.context_mut().set_transaction_descriptor([0; 8]);
+@@ -387,11 +387,22 @@
+             TokenEnvChange::BeginTransaction(desc) => {
+                 self.conn.context_mut().set_transaction_descriptor(desc);
              }
+-            TokenEnvChange::CommitTransaction
+-            | TokenEnvChange::RollbackTransaction
+-            | TokenEnvChange::DefectTransaction => {
+-                self.conn.context_mut().set_transaction_descriptor([0; 8]);
+-            }
++            TokenEnvChange::CommitTransaction => {
++                let context = self.conn.context_mut();
++                context.set_transaction_descriptor([0; 8]);
++                let ends = &mut context.transaction_ends;
++                ends.committed = ends.committed.saturating_add(1);
++            }
++            TokenEnvChange::RollbackTransaction | TokenEnvChange::DefectTransaction => {
++                let context = self.conn.context_mut();
++                context.set_transaction_descriptor([0; 8]);
++                let ends = &mut context.transaction_ends;
++                ends.rolled_back = ends.rolled_back.saturating_add(1);
++            }
 +            TokenEnvChange::Ignored(
 +                crate::tds::codec::EnvChangeTy::EnlistDTCTransaction
 +                | crate::tds::codec::EnvChangeTy::TransactionEnded,
@@ -784,7 +838,7 @@
              _ => (),
          }
  
-@@ -408,6 +412,9 @@
+@@ -408,6 +419,9 @@
  
      async fn get_login_ack(&mut self) -> crate::Result<ReceivedToken> {
          let ack = TokenLoginAck::decode(self.conn).await?;
