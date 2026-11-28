@@ -182,8 +182,7 @@ def check(bridge, work, assistant=True):
         response = bridge.response("console_configure", tabId=tab, config={
             "connectionId": ms["id"], "database": ms["database"], "schema": None, "mode": "Manual",
         })
-        assert response["status"] == "error" and response["error"]["kind"] == "Unsupported", response
-        assert "Select Auto-commit" in response["error"]["what"], response
+        assert response["status"] == "error" and response["error"]["kind"] == "TransactionOpen", response
         assert bridge.console(tab) == before
 
     cell = lambda column, value: {"column": column, "value": value}
@@ -218,7 +217,6 @@ def check(bridge, work, assistant=True):
         original = "quote ' and 世界 %_[x]"
         quoted = original.replace("'", "''")
         bridge.run(tab, f"INSERT INTO {qualified} ([id],[value],[amount],[cash]) VALUES (1,N'{quoted}',{precise},{cash})")
-        refused_manual()
         editable = support()
         assert editable["kind"] == "Editable" and editable["rowCheck"] == {"kind": "Values"}, editable
         assert all(c["readOnly"] is None for c in editable["columns"]) and editable["delete"] is None, editable

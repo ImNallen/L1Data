@@ -5,7 +5,6 @@ import {
   readOnlyText,
   approveErrorText,
   chatErrorText,
-  configureErrorText,
   connectErrorText,
   fileWriteErrorText,
   runErrorText,
@@ -15,8 +14,7 @@ import {
 } from "./errors";
 
 it("keeps the engine's actionable capability refusal intact", () => {
-  const what = "SQL Server Manual mode is unavailable. Select Auto-commit and use explicit transaction statements.";
-  expect(configureErrorText({ kind: "Unsupported", what })).toBe(what);
+  const what = "SQL Server Submit commits its changes at once, so Manual mode cannot hold them for Commit. Switch this tab to Auto-commit to submit edits.";
   expect(applyErrorText({ kind: "Unsupported", what })).toBe(what);
   expect(runErrorText({ kind: "Unsupported", what })).toBe(`Cannot run this SQL. ${what}`);
 });

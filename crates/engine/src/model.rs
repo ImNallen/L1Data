@@ -2635,9 +2635,6 @@ pub enum ConfigureError {
     TransactionOpen,
     Busy,
     UnknownConnection,
-    Unsupported {
-        what: String,
-    },
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
