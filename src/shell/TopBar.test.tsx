@@ -1,10 +1,11 @@
+import * as Menu from "@radix-ui/react-dropdown-menu";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it } from "vitest";
 import type { ConsoleState, ConsoleWork, Environment, TransactionLoss, TxnState } from "../ipc/bindings";
 import { connectedState, connectionConfig, databaseState } from "../testing/connections";
 import { useLive } from "../state/live";
 import { useWorkspace, type Tab } from "../state/workspace";
-import { TopBar, databaseChoices } from "./TopBar";
+import { ModeChoices, TopBar, databaseChoices } from "./TopBar";
 import { cellsState } from "../testing/notebooks";
 
 const workspace = useWorkspace.getInitialState();
@@ -176,4 +177,23 @@ it("shows a schema map cell's schema picker, and no transaction mode, Commit, Ro
   };
   expect(shows("m")).toEqual(["tab-schema"]);
   expect(shows("q")).toEqual(["tab-schema", "tx-mode", "commit-btn", "rollback-btn", "counting-status"]);
+});
+
+function modeMenu(sqlServer: boolean): string {
+  return renderToStaticMarkup(
+    <Menu.Root open>
+      <Menu.Content>
+        <ModeChoices tabId="t1" mode="AutoCommit" sqlServer={sqlServer} />
+      </Menu.Content>
+    </Menu.Root>,
+  );
+}
+
+it("offers Manual on SQL Server and says that server code can commit it early", () => {
+  const note = "On SQL Server, server code such as a trigger can commit a Manual transaction early, and the Output log warns when it does.";
+  const html = modeMenu(true);
+  expect(html).toContain('data-testid="tx-mode-Manual"');
+  expect(html).not.toMatch(/data-testid="tx-mode-Manual"[^>]*data-disabled/);
+  expect(html).toContain(note);
+  expect(modeMenu(false)).not.toContain(note);
 });

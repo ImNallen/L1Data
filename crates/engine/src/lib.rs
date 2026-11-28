@@ -922,7 +922,6 @@ impl PlannedRun {
     /// The saved connection, while the console still targets what `plan_run` planned.
     fn current(&self, s: &Shared, inner: &console::ConsoleInner) -> Result<ConnectionConfig, RunError> {
         let current = s.config(inner.config.connection_id).ok_or(RunError::NotConfigured)?;
-        txn::validate_mode(current.database_kind, inner.config.mode).map_err(|what| RunError::Unsupported { what })?;
         let mut config = inner.config.clone();
         if config.connection_id == self.instance.config.id {
             config.database = self.instance.canonical_database(&config.database).to_owned();
@@ -1500,8 +1499,8 @@ impl Engine {
             }
             let current =
                 s.config(inner.config.connection_id).ok_or_else(|| failed("The count tab is not configured."))?;
-            if current.database_kind != DatabaseKind::SqlServer || inner.config.mode != TxnMode::AutoCommit {
-                return Err(failed("SQL Server counts require a native Auto-commit tab."));
+            if current.database_kind != DatabaseKind::SqlServer {
+                return Err(failed("The count tab is not on SQL Server."));
             }
             if matches!(inner.session, SessionSlot::Busy { .. }) {
                 return Err(failed("The count tab is busy."));
@@ -1574,8 +1573,7 @@ impl Engine {
     /// connection or database change also resets the session.
     pub async fn console_configure(&self, tab: TabId, c: ConsoleConfig) -> Result<ConsoleState, ConfigureError> {
         let s = &self.shared;
-        let connection = s.config(c.connection_id).ok_or(ConfigureError::UnknownConnection)?;
-        txn::validate_mode(connection.database_kind, c.mode).map_err(|what| ConfigureError::Unsupported { what })?;
+        s.config(c.connection_id).ok_or(ConfigureError::UnknownConnection)?;
         let mut view =
             ConsoleConfigView { connection_id: c.connection_id, database: c.database, schema: c.schema, mode: c.mode };
         let console = {
@@ -1630,7 +1628,6 @@ impl Engine {
             (inner.config.clone(), matches!(inner.session, SessionSlot::Busy { .. }))
         };
         let connection = s.config(config.connection_id).ok_or(RunError::NotConfigured)?;
-        txn::validate_mode(connection.database_kind, config.mode).map_err(|what| RunError::Unsupported { what })?;
         if busy {
             return Err(RunError::Busy);
         }
@@ -1697,17 +1694,10 @@ impl Engine {
                 .map(|(index, span)| {
                     let sql = span.text(text);
                     let kind = text::classify(sql, connection.database_kind);
-                    let transaction = txn::plan(connection.database_kind, config.mode, &kind)
-                        .map_err(|what| RunError::Unsupported { what })?;
-                    Ok(PlannedStmt {
-                        span: *span,
-                        origin: ranges[index].from,
-                        changed: changed[index],
-                        kind,
-                        transaction,
-                    })
+                    let transaction = txn::plan(connection.database_kind, config.mode, &kind, sql);
+                    PlannedStmt { span: *span, origin: ranges[index].from, changed: changed[index], kind, transaction }
                 })
-                .collect::<Result<_, RunError>>()?
+                .collect()
         };
         if statements.iter().any(|p| p.kind == sql::StmtKind::CopyStdio) {
             return Err(RunError::Unsupported { what: "COPY FROM STDIN / TO STDOUT".into() });
@@ -3161,7 +3151,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mssql_manual_configuration_refuses_without_creating_or_changing_a_console() {
+    async fn mssql_manual_configuration_is_accepted_without_connecting() {
         let (engine, _dir) = engine().await;
         let connection = engine
             .save_connection(ConnectionDraft { database_kind: DatabaseKind::SqlServer, ..draft("mssql") })
@@ -3169,136 +3159,17 @@ mod tests {
             .unwrap();
         let tab = TabId(uuid::Uuid::new_v4());
         let config = |mode| ConsoleConfig { connection_id: connection.id, database: "shop".into(), schema: None, mode };
-        let refused = engine.console_configure(tab, config(TxnMode::Manual)).await;
-        assert!(
-            matches!(refused, Err(ConfigureError::Unsupported { ref what }) if what.contains("Select Auto-commit")),
-            "{refused:?}"
+        assert_eq!(engine.console_configure(tab, config(TxnMode::Manual)).await.unwrap().config.mode, TxnMode::Manual);
+        assert_eq!(
+            engine.console_configure(tab, config(TxnMode::AutoCommit)).await.unwrap().config.mode,
+            TxnMode::AutoCommit
         );
-        assert!(engine.boot().consoles.is_empty());
-        let before = engine.console_configure(tab, config(TxnMode::AutoCommit)).await.unwrap();
-        let refused = engine.console_configure(tab, config(TxnMode::Manual)).await;
-        assert!(matches!(refused, Err(ConfigureError::Unsupported { .. })));
-        assert_eq!(serde_json::to_value(&engine.boot().consoles[0]).unwrap(), serde_json::to_value(before).unwrap());
         assert!(engine.shared.instance(connection.id).is_none());
-        let pg = engine.save_connection(draft("postgres")).await.unwrap();
-        let pg_config =
-            ConsoleConfig { connection_id: pg.id, database: "shop".into(), schema: None, mode: TxnMode::Manual };
-        assert_eq!(engine.console_configure(tab, pg_config).await.unwrap().config.mode, TxnMode::Manual);
-    }
-
-    #[tokio::test]
-    async fn restored_mssql_manual_tabs_keep_their_mode_and_refuse_before_network_work() {
-        let (engine, _dir) = engine().await;
-        let refuser = Refuser::start();
-        let connection = engine
-            .save_connection(ConnectionDraft {
-                database_kind: DatabaseKind::SqlServer,
-                host: "127.0.0.1".into(),
-                port: refuser.port,
-                ..draft("legacy")
-            })
-            .await
-            .unwrap();
-        let tab = TabId(uuid::Uuid::new_v4());
-        engine
-            .save_workspace(Workspace {
-                tabs: vec![TabSnapshot {
-                    id: tab,
-                    title: "Saved Manual".into(),
-                    text: Some("UPDATE dbo.target SET n=2".into()),
-                    table: None,
-                    file: None,
-                    collapsed: false,
-                    map: None,
-                    console: ConsoleConfigSnapshot {
-                        connection_id: Some(connection.id),
-                        database: Some("shop".into()),
-                        schema: None,
-                        mode: TxnMode::Manual,
-                    },
-                }],
-                active: Some(tab),
-                ..Workspace::default()
-            })
-            .unwrap();
-        let saved: Workspace = serde_json::from_value(serde_json::to_value(engine.boot().workspace).unwrap()).unwrap();
-        assert_eq!(saved.tabs[0].console.mode, TxnMode::Manual);
-        let config = ConsoleConfig {
-            connection_id: connection.id,
-            database: "shop".into(),
-            schema: None,
-            mode: saved.tabs[0].console.mode,
-        };
-        assert!(matches!(engine.console_configure(tab, config).await, Err(ConfigureError::Unsupported { .. })));
-        let legacy = Arc::new(Console::new(
-            tab,
-            ConsoleConfigView {
-                connection_id: connection.id,
-                database: "shop".into(),
-                schema: None,
-                mode: TxnMode::Manual,
-            },
-        ));
-        engine.shared.consoles.write().insert(tab, legacy.clone());
-        let before = serde_json::to_value(legacy.snapshot(&*legacy.inner.lock().await)).unwrap();
-        for request in [
-            RunRequest::Script {
-                text: "UPDATE dbo.target SET n=2".into(),
-                target: RunTarget::All,
-                mode: RunMode::Run,
-                params: Vec::new(),
-                cells: Vec::new(),
-            },
-            RunRequest::Script {
-                text: "UPDATE dbo.target SET n=2\nGO\nSELECT 1".into(),
-                target: RunTarget::All,
-                mode: RunMode::Run,
-                params: Vec::new(),
-                cells: Vec::new(),
-            },
-            RunRequest::TablePage {
-                schema: "dbo".into(),
-                table: "target".into(),
-                page: 0,
-                query: TableQuery::default(),
-            },
-        ] {
-            let refused = engine.console_run(tab, request, None).await;
-            assert!(
-                matches!(refused, Err(RunError::Unsupported { ref what }) if what.contains("Select Auto-commit")),
-                "{refused:?}"
-            );
-            assert_eq!(serde_json::to_value(legacy.snapshot(&*legacy.inner.lock().await)).unwrap(), before);
-        }
-        let edit = TableChanges {
-            schema: "missing".into(),
-            table: "target".into(),
-            inserts: vec![],
-            updates: vec![],
-            deletes: vec![],
-        };
-        assert!(matches!(engine.table_apply(tab, edit, None).await, Err(ApplyError::Unsupported { .. })));
-        engine
-            .console_configure(
-                tab,
-                ConsoleConfig {
-                    connection_id: connection.id,
-                    database: "shop".into(),
-                    schema: None,
-                    mode: TxnMode::AutoCommit,
-                },
-            )
-            .await
-            .unwrap();
-        assert_eq!(refuser.accepted.load(Ordering::SeqCst), 0);
-        assert!(engine.shared.instance(connection.id).is_none());
-        assert!(matches!(legacy.inner.lock().await.session, SessionSlot::Empty));
-        assert_eq!(engine.boot().workspace.tabs[0].console.mode, TxnMode::Manual);
     }
 
     #[tokio::test]
     async fn mssql_count_revalidates_the_tab_after_awaiting_its_catalog() {
-        for change in ["target", "close", "disconnect", "legacy mode"] {
+        for change in ["target", "close", "disconnect"] {
             let (engine, _dir) = engine().await;
             let refuser = Refuser::start();
             let config = engine
@@ -3360,9 +3231,6 @@ mod tests {
                 "disconnect" => {
                     engine.disconnect(config.id, true).await.unwrap();
                 }
-                "legacy mode" => {
-                    engine.shared.console(tab).unwrap().inner.lock().await.config.mode = TxnMode::Manual;
-                }
                 _ => unreachable!(),
             }
             slot.set(CatalogSlot::Ready(catalog));
@@ -3370,10 +3238,6 @@ mod tests {
             let result = tokio::time::timeout(Duration::from_secs(5), count).await.unwrap();
             match change {
                 "disconnect" => assert!(matches!(result, Err(CountError::NotConnected)), "{result:?}"),
-                "legacy mode" => assert!(
-                    matches!(result, Err(CountError::Failed { ref message }) if message.contains("native Auto-commit")),
-                    "{result:?}"
-                ),
                 _ => assert!(
                     matches!(result, Err(CountError::Failed { ref message }) if message.contains("target changed")),
                     "{result:?}"
@@ -3381,126 +3245,6 @@ mod tests {
             }
             assert_eq!(refuser.accepted.load(Ordering::SeqCst), 0, "stale count must not open a native session");
             engine.shutdown().await;
-        }
-    }
-
-    #[cfg(feature = "mssql-tests")]
-    #[tokio::test]
-    async fn legacy_mssql_manual_requests_never_reach_a_committing_trigger() {
-        use futures_util::FutureExt;
-        use std::panic::AssertUnwindSafe;
-
-        async fn rows(engine: &Engine, tab: TabId, text: String) -> Vec<Vec<Option<String>>> {
-            let accepted = engine
-                .console_run(
-                    tab,
-                    RunRequest::Script {
-                        text,
-                        target: RunTarget::All,
-                        mode: RunMode::Run,
-                        params: Vec::new(),
-                        cells: Vec::new(),
-                    },
-                    None,
-                )
-                .await
-                .unwrap();
-            let state = tokio::time::timeout(Duration::from_secs(15), async {
-                loop {
-                    let state = engine.boot().consoles.into_iter().find(|s| s.tab_id == tab).unwrap();
-                    if matches!(state.run, RunState::Finished { run_id, .. } if run_id == accepted.run_id) {
-                        break state;
-                    }
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            })
-            .await
-            .unwrap();
-            assert!(matches!(state.run, RunState::Finished { outcome: RunOutcome::Ok, .. }), "{:?}", state.run);
-            let RunState::Finished { statements, .. } = state.run else { unreachable!() };
-            statements
-                .iter()
-                .flat_map(|s| &s.outputs)
-                .filter_map(|o| match o {
-                    RunOutput::Rows { result, .. } => Some(engine.result_page(result.r#ref, 0, 100).unwrap().rows),
-                    _ => None,
-                })
-                .flatten()
-                .collect()
-        }
-
-        let (engine, _dir) = engine().await;
-        let connection = engine
-            .save_connection(ConnectionDraft {
-                database_kind: DatabaseKind::SqlServer,
-                host: std::env::var("L1_DATA_TEST_MSSQL_HOST").unwrap_or_else(|_| "localhost".into()),
-                port: std::env::var("L1_DATA_TEST_MSSQL_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(1434),
-                user: "sa".into(),
-                ssl_mode: SslMode::Require,
-                password: PasswordInput::Set(
-                    std::env::var("L1_DATA_TEST_MSSQL_PASSWORD").unwrap_or_else(|_| "L1Data_dev_Str0ng".into()),
-                ),
-                ..draft("Legacy Manual trigger refusal")
-            })
-            .await
-            .unwrap();
-        let tab = TabId(uuid::Uuid::new_v4());
-        let observer = TabId(uuid::Uuid::new_v4());
-        for tab in [tab, observer] {
-            engine
-                .console_configure(
-                    tab,
-                    ConsoleConfig {
-                        connection_id: connection.id,
-                        database: "shop".into(),
-                        schema: None,
-                        mode: TxnMode::AutoCommit,
-                    },
-                )
-                .await
-                .unwrap();
-        }
-        let name = format!("l1_legacy_refusal_{}", uuid::Uuid::new_v4().simple());
-        let audit = format!("{name}_audit");
-        let trigger = format!("{name}_trigger");
-        let sequence = format!("{name}_sequence");
-        let outcome = AssertUnwindSafe(async {
-            rows(&engine, observer, format!("CREATE TABLE dbo.[{name}](id int PRIMARY KEY,n int); INSERT INTO dbo.[{name}] VALUES(1,1); CREATE TABLE dbo.[{audit}](n int); INSERT INTO dbo.[{audit}] VALUES(1); CREATE SEQUENCE dbo.[{sequence}] AS bigint START WITH 1")).await;
-            rows(&engine, observer, format!("CREATE TRIGGER dbo.[{trigger}] ON dbo.[{name}] AFTER UPDATE AS BEGIN SET NOCOUNT ON; DECLARE @attempt bigint = NEXT VALUE FOR dbo.[{sequence}]; WHILE @@TRANCOUNT > 0 COMMIT TRANSACTION; BEGIN TRANSACTION; UPDATE dbo.[{audit}] SET n=99; END")).await;
-            assert_eq!(rows(&engine, observer, format!("SELECT NEXT VALUE FOR dbo.[{sequence}]")).await, vec![vec![Some("1".into())]]);
-            rows(&engine, tab, "SELECT @@TRANCOUNT".into()).await;
-            let console = engine.shared.console(tab).unwrap();
-            let before = {
-                let mut inner = console.inner.lock().await;
-                inner.config.mode = TxnMode::Manual;
-                serde_json::to_value(console.publish(&mut inner, &engine.shared)).unwrap()
-            };
-            for request in [
-                RunRequest::Script { text: format!("UPDATE dbo.[{name}] SET n=2 WHERE id=1"), target: RunTarget::All, mode: RunMode::Run, params: Vec::new(), cells: Vec::new() },
-                RunRequest::Script { text: format!("UPDATE dbo.[{name}] SET n=2 WHERE id=1\nGO\nSELECT 1"), target: RunTarget::All, mode: RunMode::Run, params: Vec::new(), cells: Vec::new() },
-                RunRequest::TablePage { schema: "dbo".into(), table: name.clone(), page: 0, query: TableQuery::default() },
-            ] {
-                assert!(matches!(engine.console_run(tab, request, None).await, Err(RunError::Unsupported { .. })));
-                assert_eq!(serde_json::to_value(console.snapshot(&*console.inner.lock().await)).unwrap(), before);
-            }
-            let edit = TableChanges {
-                schema: "dbo".into(), table: name.clone(), inserts: vec![], deletes: vec![],
-                updates: vec![RowUpdate { key: vec![CellWrite { column: "id".into(), value: Some("1".into()) }], set: vec![CellWrite { column: "n".into(), value: Some("3".into()) }], expect: vec![] }],
-            };
-            assert!(matches!(engine.table_apply(tab, edit, None).await, Err(ApplyError::Unsupported { .. })));
-            assert_eq!(serde_json::to_value(console.snapshot(&*console.inner.lock().await)).unwrap(), before);
-            assert_eq!(rows(&engine, observer, format!("SELECT n FROM dbo.[{name}]; SELECT n FROM dbo.[{audit}]; SELECT NEXT VALUE FOR dbo.[{sequence}]")).await,
-                vec![vec![Some("1".into())], vec![Some("1".into())], vec![Some("2".into())]]);
-            engine.console_configure(tab, ConsoleConfig { connection_id: connection.id, database: "shop".into(), schema: None, mode: TxnMode::AutoCommit }).await.unwrap();
-            assert_eq!(rows(&engine, tab, "SELECT @@TRANCOUNT; SELECT XACT_STATE()".into()).await, vec![vec![Some("0".into())], vec![Some("0".into())]]);
-        }).catch_unwind().await;
-        let _ = engine.console_rollback(tab).await;
-        engine.console_close(tab, true).await.unwrap();
-        rows(&engine, observer, format!("DROP TABLE IF EXISTS dbo.[{name}]; DROP TABLE IF EXISTS dbo.[{audit}]; DROP SEQUENCE IF EXISTS dbo.[{sequence}]")).await;
-        assert_eq!(rows(&engine, observer, format!("SELECT COUNT_BIG(*) FROM sys.objects WHERE name IN (N'{name}',N'{audit}',N'{trigger}',N'{sequence}')")).await, vec![vec![Some("0".into())]]);
-        engine.shutdown().await;
-        if let Err(panic) = outcome {
-            std::panic::resume_unwind(panic);
         }
     }
 

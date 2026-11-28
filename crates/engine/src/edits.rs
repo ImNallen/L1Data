@@ -94,7 +94,9 @@ pub async fn apply(
 ) -> Result<ApplySummary, ApplyError> {
     let console = s.console(tab).ok_or(ApplyError::NotConfigured)?;
     if console.inner.lock().await.config.mode != TxnMode::AutoCommit {
-        return Err(ApplyError::Unsupported { what: "SQL Server staged edits need a native Auto-commit tab.".into() });
+        return Err(ApplyError::Unsupported {
+            what: "SQL Server Submit commits its changes at once, so Manual mode cannot hold them for Commit. Switch this tab to Auto-commit to submit edits.".into(),
+        });
     }
     let (console, config) = target(s, tab).await?;
     let catalog = s.catalog(&config.db()).await.map_err(|_| ApplyError::NotConfigured)?;

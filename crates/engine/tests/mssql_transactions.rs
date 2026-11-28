@@ -8,6 +8,28 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast::error::TryRecvError;
 
+fn draft(environment: Option<Environment>) -> ConnectionDraft {
+    ConnectionDraft {
+        database_kind: DatabaseKind::SqlServer,
+        id: None,
+        name: "Native transaction regression".into(),
+        host: std::env::var("L1_DATA_TEST_MSSQL_HOST").unwrap_or_else(|_| "localhost".into()),
+        port: std::env::var("L1_DATA_TEST_MSSQL_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(1434),
+        database: "shop".into(),
+        user: "sa".into(),
+        password: PasswordInput::Set(
+            std::env::var("L1_DATA_TEST_MSSQL_PASSWORD").unwrap_or_else(|_| "L1Data_dev_Str0ng".into()),
+        ),
+        ssl_mode: SslMode::Require,
+        ca_cert_path: None,
+        color: None,
+        ssh: None,
+        environment,
+        sql_server_auth: None,
+        assistant_read_only: false,
+    }
+}
+
 struct Harness {
     engine: Arc<Engine>,
     connection: ConnectionId,
@@ -31,29 +53,7 @@ impl Harness {
         })
         .await
         .unwrap();
-        let connection = engine
-            .save_connection(ConnectionDraft {
-                database_kind: DatabaseKind::SqlServer,
-                id: None,
-                name: "Native transaction regression".into(),
-                host: std::env::var("L1_DATA_TEST_MSSQL_HOST").unwrap_or_else(|_| "localhost".into()),
-                port: std::env::var("L1_DATA_TEST_MSSQL_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(1434),
-                database: "shop".into(),
-                user: "sa".into(),
-                password: PasswordInput::Set(
-                    std::env::var("L1_DATA_TEST_MSSQL_PASSWORD").unwrap_or_else(|_| "L1Data_dev_Str0ng".into()),
-                ),
-                ssl_mode: SslMode::Require,
-                ca_cert_path: None,
-                color: None,
-                ssh: None,
-                environment: None,
-                sql_server_auth: None,
-                assistant_read_only: false,
-            })
-            .await
-            .unwrap()
-            .id;
+        let connection = engine.save_connection(draft(None)).await.unwrap().id;
         engine.connect(connection).await.unwrap();
         let tab = TabId(uuid::Uuid::new_v4());
         let observer = TabId(uuid::Uuid::new_v4());
@@ -77,10 +77,14 @@ impl Harness {
     }
 
     async fn configure(&self, tab: TabId, mode: TxnMode) {
+        self.configure_on(self.connection, tab, mode).await;
+    }
+
+    async fn configure_on(&self, connection: ConnectionId, tab: TabId, mode: TxnMode) {
         self.engine
             .console_configure(
                 tab,
-                ConsoleConfig { connection_id: self.connection, database: "shop".into(), schema: None, mode },
+                ConsoleConfig { connection_id: connection, database: "shop".into(), schema: None, mode },
             )
             .await
             .unwrap();
@@ -91,21 +95,17 @@ impl Harness {
     }
 
     async fn run(&self, tab: TabId, sql: &str) -> ConsoleState {
-        let accepted = self
-            .engine
-            .console_run(
-                tab,
-                RunRequest::Script {
-                    text: sql.into(),
-                    target: RunTarget::All,
-                    mode: RunMode::Run,
-                    params: Vec::new(),
-                    cells: Vec::new(),
-                },
-                None,
-            )
-            .await
-            .unwrap();
+        let accepted = self.engine.console_run(tab, script(sql, RunMode::Run), None).await.unwrap();
+        self.finish(tab, accepted.run_id).await
+    }
+
+    /// A run that Production or Explain Analyze asks about, run with the digest it asked with.
+    async fn confirmed(&self, tab: TabId, sql: &str, mode: RunMode) -> ConsoleState {
+        let Err(RunError::ConfirmWrites { confirmation }) = self.engine.console_run(tab, script(sql, mode), None).await
+        else {
+            panic!("{sql}: expected a question")
+        };
+        let accepted = self.engine.console_run(tab, script(sql, mode), Some(confirmation.digest)).await.unwrap();
         self.finish(tab, accepted.run_id).await
     }
 
@@ -130,20 +130,43 @@ impl Harness {
     }
 
     async fn notices(&self, tab: TabId, sql: &str) -> (ConsoleState, Vec<String>) {
+        let (state, output) = self.output(tab, sql).await;
+        let notices = output
+            .into_iter()
+            .filter_map(|body| match body {
+                OutputBody::Notice { severity, message, .. } => Some(format!("{severity}: {message}")),
+                _ => None,
+            })
+            .collect();
+        (state, notices)
+    }
+
+    /// The run's notices, and an `Info:` line for each line the app logged itself, such as its own `BEGIN`.
+    async fn log(&self, tab: TabId, sql: &str) -> (ConsoleState, Vec<String>) {
+        let (state, output) = self.output(tab, sql).await;
+        let log = output
+            .into_iter()
+            .filter_map(|body| match body {
+                OutputBody::Notice { severity, message, .. } => Some(format!("{severity}: {message}")),
+                OutputBody::Info { message } => Some(format!("Info: {message}")),
+                _ => None,
+            })
+            .collect();
+        (state, log)
+    }
+
+    async fn output(&self, tab: TabId, sql: &str) -> (ConsoleState, Vec<OutputBody>) {
         let mut events = self.engine.subscribe();
         let state = self.run(tab, sql).await;
         let RunState::Finished { run_id, .. } = state.run else { unreachable!() };
-        let mut notices = Vec::new();
+        let mut output = Vec::new();
         loop {
             match events.try_recv() {
                 Ok(AppEvent::ConsoleOutput { tab_id, entries }) if tab_id == tab => {
-                    notices.extend(entries.into_iter().filter(|e| e.run_id == run_id).filter_map(|e| match e.body {
-                        OutputBody::Notice { severity, message, .. } => Some(format!("{severity}: {message}")),
-                        _ => None,
-                    }))
+                    output.extend(entries.into_iter().filter(|e| e.run_id == run_id).map(|e| e.body))
                 }
                 Ok(_) => {}
-                Err(TryRecvError::Empty) => return (state, notices),
+                Err(TryRecvError::Empty) => return (state, output),
                 Err(e) => panic!("{e}"),
             }
         }
@@ -205,6 +228,10 @@ async fn check(test: impl for<'a> FnOnce(&'a mut Harness) -> BoxFuture<'a, ()>) 
     }
 }
 
+fn script(sql: &str, mode: RunMode) -> RunRequest {
+    RunRequest::Script { text: sql.into(), target: RunTarget::All, mode, params: Vec::new(), cells: Vec::new() }
+}
+
 fn transaction(state: &ConsoleState, depth: u32) {
     assert_eq!(
         (state.txn, state.txn_depth),
@@ -221,7 +248,7 @@ fn cell(column: &str, value: &str) -> CellWrite {
 }
 
 #[tokio::test]
-async fn manual_configuration_and_staged_edits_refuse_before_trigger_execution() {
+async fn staged_edits_refuse_a_trigger_table_before_the_trigger_runs() {
     check(|h| async move {
         let sequence = h.object("SEQUENCE");
         let audit = h.object("TABLE");
@@ -231,14 +258,6 @@ async fn manual_configuration_and_staged_edits_refuse_before_trigger_execution()
         assert_eq!(h.scalar(h.observer, &format!("SELECT NEXT VALUE FOR dbo.[{sequence}]")).await, "1");
         h.ok(h.tab, "SELECT @@TRANCOUNT").await;
         let before = serde_json::to_value(h.state(h.tab)).unwrap();
-        let fresh = TabId(uuid::Uuid::new_v4());
-        for tab in [fresh, h.tab] {
-            let refused = h.engine.console_configure(tab, ConsoleConfig {
-                connection_id: h.connection, database: "shop".into(), schema: Some("lab".into()), mode: TxnMode::Manual,
-            }).await;
-            assert!(matches!(refused, Err(ConfigureError::Unsupported { ref what }) if what.contains("Select Auto-commit")), "{refused:?}");
-        }
-        assert!(!h.engine.boot().consoles.iter().any(|state| state.tab_id == fresh));
         let mut edit = changes(&h.table);
         edit.updates.push(RowUpdate { key: vec![cell("id", "1")], set: vec![cell("n", "2")], expect: vec![] });
         edit.inserts.push(vec![cell("id", "1"), cell("n", "3")]);
@@ -301,7 +320,7 @@ async fn staged_refusal_preserves_xact_abort_and_prior_native_transaction_work()
                     },
                 )
                 .await;
-            assert!(matches!(refused, Err(ConfigureError::Unsupported { .. })));
+            assert!(matches!(refused, Err(ConfigureError::TransactionOpen)), "{refused:?}");
             assert_eq!(serde_json::to_value(h.state(h.tab)).unwrap(), before);
             assert_eq!(h.scalar(h.tab, &format!("SELECT n FROM dbo.[{}] WHERE id=1", h.table)).await, "3");
             assert_eq!(h.scalar(h.tab, "SELECT @@TRANCOUNT").await, "2");
@@ -546,6 +565,216 @@ async fn an_xact_abort_error_inside_a_transaction_warns_that_it_rolled_back_and_
             );
             assert_eq!(h.scalar(h.observer, &format!("SELECT n FROM dbo.[{}]", h.table)).await, "1");
             h.ok(h.tab, "SET XACT_ABORT OFF").await;
+        }
+        .boxed()
+    })
+    .await;
+}
+
+const BEGIN: &str = "Info: BEGIN TRANSACTION (implicit)";
+
+fn update(table: &str, n: u32) -> String {
+    format!("UPDATE dbo.[{table}] SET n={n} WHERE id=1")
+}
+
+/// The committed rows another session can read without waiting: a row the tab's open transaction holds is skipped.
+fn committed(table: &str) -> String {
+    format!("SELECT COUNT_BIG(*) FROM dbo.[{table}] WITH (READPAST)")
+}
+
+#[tokio::test]
+async fn a_manual_update_stays_invisible_to_other_sessions_until_commit_and_rollback_undoes_it() {
+    check(|h| {
+        async move {
+            let table = h.table.clone();
+            h.configure(h.tab, TxnMode::Manual).await;
+            let (state, log) = h.log(h.tab, &update(&table, 2)).await;
+            assert!(matches!(state.run, RunState::Finished { outcome: RunOutcome::Ok, .. }), "{:?}", state.run);
+            transaction(&state, 1);
+            assert_eq!(log, [BEGIN]);
+            assert_eq!(h.scalar(h.tab, "SELECT @@TRANCOUNT").await, "1", "the app began one transaction");
+            assert_eq!(h.scalar(h.observer, &committed(&table)).await, "0", "another session reads no committed row");
+            assert_eq!(h.scalar(h.observer, &format!("SELECT n FROM dbo.[{table}] WITH (READUNCOMMITTED)")).await, "2");
+            let open = [OpenTxn { tab_id: h.tab, has_writes: true }];
+            let refused = h.engine.console_close(h.tab, false).await;
+            assert!(matches!(&refused, Err(DisconnectError::OpenTransactions { tabs }) if tabs[..] == open), "{refused:?}");
+            let refused = h.engine.disconnect(h.connection, false).await;
+            assert!(matches!(&refused, Err(DisconnectError::OpenTransactions { tabs }) if tabs[..] == open), "{refused:?}");
+            transaction(&h.state(h.tab), 1);
+            h.engine.console_commit(h.tab, None).await.unwrap();
+            transaction(&h.state(h.tab), 0);
+            assert_eq!(h.scalar(h.observer, &format!("SELECT n FROM dbo.[{table}]")).await, "2");
+
+            transaction(&h.ok(h.tab, &update(&table, 3)).await, 1);
+            h.engine.console_rollback(h.tab).await.unwrap();
+            transaction(&h.state(h.tab), 0);
+            assert_eq!(h.scalar(h.observer, &format!("SELECT n FROM dbo.[{table}]")).await, "2");
+
+            let (state, log) = h.log(h.tab, "SELECT 1").await;
+            transaction(&state, 1);
+            assert_eq!(log, [BEGIN], "a query opens the transaction too, as on PostgreSQL");
+            h.engine.console_rollback(h.tab).await.unwrap();
+
+            let mut edit = changes(&table);
+            edit.updates.push(RowUpdate { key: vec![cell("id", "1")], set: vec![cell("n", "9")], expect: vec![] });
+            let refused = h.engine.table_apply(h.tab, edit, None).await;
+            assert!(
+                matches!(&refused, Err(ApplyError::Unsupported { what }) if what.contains("Switch this tab to Auto-commit")),
+                "{refused:?}"
+            );
+            transaction(&h.state(h.tab), 0);
+            assert_eq!(h.scalar(h.observer, &format!("SELECT n FROM dbo.[{table}]")).await, "2");
+        }
+        .boxed()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_manual_batch_with_its_own_transaction_control_runs_natively() {
+    check(|h| {
+        async move {
+            let table = h.table.clone();
+            h.configure(h.tab, TxnMode::Manual).await;
+            let (state, log) = h.log(h.tab, &format!("BEGIN TRANSACTION; {}; COMMIT", update(&table, 2))).await;
+            transaction(&state, 0);
+            assert_eq!(log, ["NOTICE: Transaction committed."], "no app BEGIN, so the batch's COMMIT ends it");
+            assert_eq!(h.scalar(h.observer, &format!("SELECT n FROM dbo.[{table}]")).await, "2");
+
+            let (state, log) = h.log(h.tab, "BEGIN TRANSACTION").await;
+            transaction(&state, 1);
+            assert!(log.is_empty(), "{log:?}");
+            assert_eq!(h.scalar(h.tab, "SELECT @@TRANCOUNT").await, "1", "a typed BEGIN does not nest in the app's");
+            h.ok(h.tab, &update(&table, 3)).await;
+            let (state, log) = h.log(h.tab, "COMMIT").await;
+            transaction(&state, 0);
+            assert_eq!(log, ["NOTICE: Transaction committed."]);
+            assert_eq!(h.scalar(h.observer, &format!("SELECT n FROM dbo.[{table}]")).await, "3");
+
+            let (state, log) = h.log(h.tab, &update(&table, 4)).await;
+            transaction(&state, 1);
+            assert_eq!(log, [BEGIN]);
+            let (state, log) = h.log(h.tab, "COMMIT TRANSACTION").await;
+            transaction(&state, 0);
+            assert_eq!(log, ["NOTICE: Transaction committed."], "a typed COMMIT ends the app's transaction");
+            assert_eq!(h.scalar(h.observer, &format!("SELECT n FROM dbo.[{table}]")).await, "4");
+
+            let (state, log) =
+                h.log(h.tab, &format!("SET NOCOUNT ON; BEGIN TRANSACTION; {}; COMMIT", update(&table, 5))).await;
+            transaction(&state, 0);
+            assert_eq!(
+                log,
+                ["NOTICE: Transaction committed."],
+                "transaction control after the first statement counts too"
+            );
+            assert_eq!(h.scalar(h.observer, &format!("SELECT n FROM dbo.[{table}]")).await, "5");
+
+            let name = h.procedure();
+            let (state, log) =
+                h.log(h.tab, &format!("CREATE PROCEDURE dbo.[{name}] AS BEGIN TRANSACTION; SELECT 1; COMMIT")).await;
+            transaction(&state, 1);
+            assert_eq!(
+                log,
+                [BEGIN],
+                "a stored body's COMMIT does not run, so the definition stays in the app's transaction"
+            );
+            h.engine.console_rollback(h.tab).await.unwrap();
+            let defined = format!("SELECT COUNT_BIG(*) FROM sys.procedures WHERE name=N'{name}'");
+            assert_eq!(h.scalar(h.observer, &defined).await, "0");
+        }
+        .boxed()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_committing_trigger_in_manual_mode_warns_and_the_tab_stays_open() {
+    check(|h| {
+        async move {
+            let table = h.table.clone();
+            let trigger = h.object("TRIGGER");
+            h.ok(h.observer, &format!("CREATE TRIGGER dbo.[{trigger}] ON dbo.[{table}] AFTER UPDATE AS BEGIN SET NOCOUNT ON; COMMIT TRANSACTION; BEGIN TRANSACTION; END")).await;
+            h.configure(h.tab, TxnMode::Manual).await;
+            let (state, log) = h.log(h.tab, &update(&table, 2)).await;
+            assert!(matches!(state.run, RunState::Finished { outcome: RunOutcome::Ok, .. }), "{:?}", state.run);
+            transaction(&state, 1);
+            assert_eq!(log, [BEGIN, TRIGGER_COMMIT]);
+            h.engine.console_rollback(h.tab).await.unwrap();
+            transaction(&h.state(h.tab), 0);
+            assert_eq!(
+                h.scalar(h.observer, &format!("SELECT n FROM dbo.[{table}]")).await,
+                "2",
+                "the trigger committed the app's transaction, as the warning said"
+            );
+        }
+        .boxed()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_xact_abort_error_in_manual_mode_rolls_back_warns_and_ends_idle() {
+    check(|h| {
+        async move {
+            let table = h.table.clone();
+            h.configure(h.tab, TxnMode::Manual).await;
+            let (state, log) = h.log(h.tab, &format!("SET XACT_ABORT ON; {}", update(&table, 2))).await;
+            transaction(&state, 1);
+            assert_eq!(log, [BEGIN]);
+            let (state, log) = h.log(h.tab, "SELECT 1/0").await;
+            assert!(matches!(state.run, RunState::Finished { outcome: RunOutcome::Failed, .. }), "{:?}", state.run);
+            transaction(&state, 0);
+            assert_eq!(
+                log,
+                ["WARNING: SQL Server rolled back the transaction during this batch, so its writes were undone."]
+            );
+            assert_eq!(h.scalar(h.observer, &format!("SELECT n FROM dbo.[{table}]")).await, "1");
+            h.ok(h.tab, "SET XACT_ABORT OFF").await;
+        }
+        .boxed()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn manual_explain_analyze_runs_inside_the_app_transaction() {
+    check(|h| {
+        async move {
+            let table = h.table.clone();
+            h.configure(h.tab, TxnMode::Manual).await;
+            let state = h.confirmed(h.tab, &update(&table, 2), RunMode::ExplainAnalyze).await;
+            assert!(matches!(state.run, RunState::Finished { outcome: RunOutcome::Ok, .. }), "{:?}", state.run);
+            transaction(&state, 1);
+            assert_eq!(h.scalar(h.observer, &committed(&table)).await, "0");
+            h.engine.console_rollback(h.tab).await.unwrap();
+            assert_eq!(h.scalar(h.observer, &format!("SELECT n FROM dbo.[{table}]")).await, "1");
+        }
+        .boxed()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_manual_write_on_production_asks_before_the_app_begins() {
+    check(|h| {
+        async move {
+            let table = h.table.clone();
+            let production = h.engine.save_connection(draft(Some(Environment::Production))).await.unwrap().id;
+            h.engine.connect(production).await.unwrap();
+            let tab = TabId(uuid::Uuid::new_v4());
+            h.configure_on(production, tab, TxnMode::Manual).await;
+            let asked = h.engine.console_run(tab, script(&update(&table, 2), RunMode::Run), None).await;
+            assert!(
+                matches!(&asked, Err(RunError::ConfirmWrites { confirmation }) if confirmation.on_production),
+                "{asked:?}"
+            );
+            assert_eq!(h.state(tab).txn, TxnState::Idle, "a refused write sends no BEGIN");
+            assert_eq!(h.scalar(h.observer, &format!("SELECT n FROM dbo.[{table}]")).await, "1");
+            transaction(&h.confirmed(tab, &update(&table, 2), RunMode::Run).await, 1);
+            assert_eq!(h.scalar(h.observer, &committed(&table)).await, "0");
+            h.engine.console_commit(tab, None).await.unwrap();
+            assert_eq!(h.scalar(h.observer, &format!("SELECT n FROM dbo.[{table}]")).await, "2");
+            h.engine.console_close(tab, true).await.unwrap();
         }
         .boxed()
     })

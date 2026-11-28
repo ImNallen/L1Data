@@ -3,7 +3,7 @@ import { BookOpenIcon, ChevronDownIcon, DatabaseIcon } from "lucide-react";
 import { ConnectionColorDot, EnvironmentText } from "../features/connections/connectionColors";
 import { AddCellMenu } from "../features/editor/AddCellMenu";
 import { endTransaction, setTabMode, setTabSchema } from "../features/editor/runActions";
-import type { ConnectionState, DatabaseRef, TransactionLoss, TxnMode } from "../ipc/bindings";
+import type { ConnectionState, DatabaseRef, TabId, TransactionLoss, TxnMode } from "../ipc/bindings";
 import { useCatalog, viewFor } from "../state/catalog";
 import { homeDb } from "../state/dbKey";
 import { instanceOf, useLive } from "../state/live";
@@ -33,6 +33,22 @@ export function databaseChoices(db: DatabaseRef, state: ConnectionState | undefi
       ?.databases.filter((d) => d.shown)
       .map((d) => d.name) ?? [];
   return shown.includes(db.database) ? shown : [db.database, ...shown];
+}
+
+/** SQL Server's Manual mode detects an early commit but cannot prevent one, so the menu says so. */
+export function ModeChoices({ tabId, mode, sqlServer }: { tabId: TabId; mode: TxnMode; sqlServer: boolean }) {
+  return (
+    <>
+      {(["AutoCommit", "Manual"] as const).map((m) => (
+        <MenuItem key={m} testId={`tx-mode-${m}`} checked={m === mode} onSelect={() => void setTabMode(tabId, m)}>
+          {MODE_LABEL[m]}
+        </MenuItem>
+      ))}
+      {sqlServer && (
+        <MenuLabel>On SQL Server, server code such as a trigger can commit a Manual transaction early, and the Output log warns when it does.</MenuLabel>
+      )}
+    </>
+  );
 }
 
 function Separator() {
@@ -204,20 +220,8 @@ export function TopBar({ hosted }: { hosted: HostedWindow | null }) {
                 {loss && <span className="text-danger"> · {loss.label}</span>}
                 <ChevronDownIcon size={13} />
               </Menu.Trigger>
-              <MenuContent align="end">
-                {(["AutoCommit", "Manual"] as const).map((m) => (
-                  <MenuItem
-                    key={m}
-                    testId={`tx-mode-${m}`}
-                    checked={m === queryTab.console.mode}
-                    disabled={sqlServer && m === "Manual"}
-                    onSelect={() => void setTabMode(queryTab.id, m)}
-                  >
-                    {MODE_LABEL[m]}
-                    {sqlServer && m === "Manual" ? " (unavailable for SQL Server)" : ""}
-                  </MenuItem>
-                ))}
-                {sqlServer && <MenuLabel>Use BEGIN, COMMIT and ROLLBACK in SQL scripts.</MenuLabel>}
+              <MenuContent align="end" className="max-w-64">
+                <ModeChoices tabId={queryTab.id} mode={queryTab.console.mode} sqlServer={sqlServer} />
               </MenuContent>
             </Menu.Root>
           )}

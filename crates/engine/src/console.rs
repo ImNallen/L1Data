@@ -669,16 +669,17 @@ pub async fn run_task(
             console.output(&shared, run_id, OutputBody::Error { statement: None, error });
         }
         if stmt.transaction == TransactionPlan::BeginIfIdle && txn == TxnState::Idle {
-            match session.batch("BEGIN").await {
+            let begin = crate::txn::begin(plan.connection.database_kind);
+            match session.batch(begin).await {
                 Ok(()) => {
-                    txn = TxnState::Active;
+                    txn = session.observed_txn().unwrap_or(TxnState::Active);
                     console
                         .edit(&shared, run_id, |inner| {
                             inner.txn = txn;
                             inner.txn_depth = session.txn_depth();
                         })
                         .await?;
-                    console.output(&shared, run_id, OutputBody::Info { message: "BEGIN (implicit)".into() });
+                    console.output(&shared, run_id, OutputBody::Info { message: format!("{begin} (implicit)") });
                 }
                 Err(error) => {
                     set_status(&console, &shared, run_id, i, StmtStatus::Failed { error: error.clone() }).await?;

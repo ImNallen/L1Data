@@ -7,20 +7,24 @@ pub enum TransactionPlan {
     Native,
 }
 
-pub fn validate_mode(database: DatabaseKind, mode: TxnMode) -> Result<(), String> {
-    if database == DatabaseKind::SqlServer && mode == TxnMode::Manual {
-        return Err("SQL Server Manual mode is unavailable because server-side code can end the app-managed transaction. Select Auto-commit and use explicit BEGIN TRANSACTION, COMMIT, or ROLLBACK statements.".into());
-    }
-    Ok(())
-}
-
-pub fn plan(database: DatabaseKind, mode: TxnMode, kind: &StmtKind) -> Result<TransactionPlan, String> {
-    validate_mode(database, mode)?;
-    Ok(if needs_implicit_begin(mode, TxnState::Idle, kind) {
+/// Manual mode sends the app's own `BEGIN` before `kind` when the tab is Idle. A SQL Server batch with its own
+/// transaction control runs natively, so a typed `BEGIN TRANSACTION` does not nest inside the app's and a typed
+/// `COMMIT` does not leave the app's open.
+pub fn plan(database: DatabaseKind, mode: TxnMode, kind: &StmtKind, sql: &str) -> TransactionPlan {
+    let native = database == DatabaseKind::SqlServer && crate::sql::tsql::transaction_control(sql).any();
+    if !native && needs_implicit_begin(mode, TxnState::Idle, kind) {
         TransactionPlan::BeginIfIdle
     } else {
         TransactionPlan::Native
-    })
+    }
+}
+
+/// The statement that opens Manual mode's transaction.
+pub fn begin(database: DatabaseKind) -> &'static str {
+    match database {
+        DatabaseKind::Postgres => "BEGIN",
+        DatabaseKind::SqlServer => "BEGIN TRANSACTION",
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,6 +174,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_sql_server_batch_with_its_own_transaction_control_gets_no_app_begin() {
+        let sql_server = |sql: &str| {
+            let kind = crate::sql::tsql::classify(sql);
+            plan(DatabaseKind::SqlServer, TxnMode::Manual, &kind, sql)
+        };
+        for sql in ["UPDATE t SET n = 1", "SELECT 1", "EXEC dbo.p", "SET XACT_ABORT ON; UPDATE t SET n = 1"] {
+            assert_eq!(sql_server(sql), TransactionPlan::BeginIfIdle, "{sql}");
+        }
+        for sql in [
+            "BEGIN TRANSACTION; UPDATE t SET n = 1; COMMIT",
+            "UPDATE t SET n = 1; COMMIT",
+            "IF @@TRANCOUNT > 0 ROLLBACK",
+            "SET IMPLICIT_TRANSACTIONS ON; UPDATE t SET n = 1",
+        ] {
+            assert_eq!(sql_server(sql), TransactionPlan::Native, "{sql}");
+        }
+        let update = crate::sql::tsql::classify("UPDATE t SET n = 1");
+        assert_eq!(
+            plan(DatabaseKind::SqlServer, TxnMode::AutoCommit, &update, "UPDATE t SET n = 1"),
+            TransactionPlan::Native
+        );
     }
 
     #[test]

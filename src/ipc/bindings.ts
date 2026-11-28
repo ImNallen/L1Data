@@ -480,7 +480,7 @@ functions: string[] };
 
 export type ConfigureError = 
 /**  Mode or connection change requested while a transaction is open. */
-{ kind: "TransactionOpen" } | { kind: "Busy" } | { kind: "UnknownConnection" } | { kind: "Unsupported"; what: string };
+{ kind: "TransactionOpen" } | { kind: "Busy" } | { kind: "UnknownConnection" };
 
 export type ConnStatus = { kind: "Disconnected" } | { kind: "Connecting" } | 
 /**

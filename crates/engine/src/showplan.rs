@@ -13,7 +13,7 @@ use crate::plan;
 use crate::results::Caps;
 use crate::session::{self, QueryEvent, Session};
 use crate::sql::{self, StmtSpan};
-use crate::writes;
+use crate::{txn, writes};
 
 const OFF_LOST: &str = "Plan settings stayed on after explain. The session was retired so the next batch returns rows.";
 const CANCEL_LOST: &str = "Cancelled during explain. The session was retired so the next batch returns rows.";
@@ -21,6 +21,8 @@ const CANCEL_LOST: &str = "Cancelled during explain. The session was retired so 
 #[derive(Debug)]
 pub(crate) struct Prepared {
     analyze: bool,
+    /// Manual mode's `BEGIN TRANSACTION` goes first, since Explain Analyze runs the batch.
+    begin: bool,
     batch: String,
     checked: writes::WritesChecked,
 }
@@ -29,6 +31,7 @@ pub(crate) struct Launch {
     session: Session,
     stop: Arc<AtomicBool>,
     analyze: bool,
+    begin: bool,
     batch: String,
     writes_stay_unasked: bool,
     schema: Option<String>,
@@ -66,7 +69,11 @@ pub(crate) fn prepare(
         writes::check(target, &[batch.as_str()], confirmed)
             .map_err(|confirmation| RunError::ConfirmWrites { confirmation })?
     };
-    Ok(Prepared { analyze, batch, checked })
+    let begin = analyze
+        && target.txn == TxnState::Idle
+        && txn::plan(DatabaseKind::SqlServer, target.console.mode, &sql::tsql::classify(&batch), &batch)
+            == txn::TransactionPlan::BeginIfIdle;
+    Ok(Prepared { analyze, begin, batch, checked })
 }
 
 #[expect(clippy::too_many_arguments, reason = "predates the clippy gate; group these arguments into a struct")]
@@ -80,19 +87,16 @@ pub(crate) fn launch(
     database: String,
     entered: TxnState,
 ) -> Result<Launch, RunError> {
-    let Prepared { analyze, batch, checked } = prepared;
+    let Prepared { analyze, begin, batch, checked } = prepared;
     let writes_stay_unasked = checked.writes_stay_unasked();
     let Some((session, stop)) = console.take_session(inner, run_id, Work::Run(checked)) else {
         return Err(RunError::Busy);
     };
-    Ok(Launch { session, stop, analyze, batch, writes_stay_unasked, schema, run_id, connection, database, entered })
-}
-
-pub(crate) async fn run(console: Arc<Console>, shared: Arc<Shared>, launch: Launch) -> Result<(), Orphaned> {
-    let Launch {
-        mut session,
+    Ok(Launch {
+        session,
         stop,
         analyze,
+        begin,
         batch,
         writes_stay_unasked,
         schema,
@@ -100,6 +104,22 @@ pub(crate) async fn run(console: Arc<Console>, shared: Arc<Shared>, launch: Laun
         connection,
         database,
         entered,
+    })
+}
+
+pub(crate) async fn run(console: Arc<Console>, shared: Arc<Shared>, launch: Launch) -> Result<(), Orphaned> {
+    let Launch {
+        mut session,
+        stop,
+        analyze,
+        begin,
+        batch,
+        writes_stay_unasked,
+        schema,
+        run_id,
+        connection,
+        database,
+        mut entered,
     } = launch;
     let started = Instant::now();
     let settings = shared.settings();
@@ -107,6 +127,14 @@ pub(crate) async fn run(console: Arc<Console>, shared: Arc<Shared>, launch: Laun
     let (on_sql, off_sql) = sets(analyze);
 
     let (txn, lost, end) = 'end: {
+        if begin {
+            let sql = txn::begin(DatabaseKind::SqlServer);
+            if let Err(error) = session.batch(sql).await {
+                break 'end (entered, session.closed_reason(), console::PlanEnd::Failed(error));
+            }
+            entered = session.observed_txn().unwrap_or(entered);
+            console.output(&shared, run_id, OutputBody::Info { message: format!("{sql} (implicit)") });
+        }
         if let Err(error) = session.batch(on_sql).await {
             let end = if stop.load(Ordering::Relaxed) {
                 console::PlanEnd::Cancelled

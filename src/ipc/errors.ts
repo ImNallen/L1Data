@@ -295,8 +295,6 @@ export function txnErrorText(e: TxnError): string {
 
 export function configureErrorText(e: ConfigureError): string {
   switch (e.kind) {
-    case "Unsupported":
-      return e.what;
     case "TransactionOpen":
       return "Commit or roll back the open transaction first.";
     case "Busy":
