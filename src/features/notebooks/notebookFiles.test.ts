@@ -177,6 +177,13 @@ describe("which database an opened file lands on", () => {
   });
 });
 
+it("opens a SQL Server notebook's Manual cell in Manual mode", async () => {
+  useWorkspace.setState({ configs: { m: mssql("m", "dev-mssql") } });
+  const header: NotebookHeader = { ...NO_HEADER, connection: "dev-mssql", kind: "SqlServer", database: "master" };
+  await openFile("/q/ms.sql", { plain: false, header, cells: [cell("update t set n = 1;", { manual: true })] });
+  expect(shown().cells.map((id) => ws().tabs[id]?.console)).toEqual([{ db: { connectionId: "m", database: "master" }, mode: "Manual" }]);
+});
+
 it("opens each picked file as a notebook titled with its name, and shows the one already open for a file", async () => {
   const a = await openFile("/q/a.sql", plainFile("select 1;"));
   const twoCells: NotebookText = { plain: false, header: NO_HEADER, cells: [cell("select 2;", { title: "Totals" }), cell("select 3;", { manual: true })] };

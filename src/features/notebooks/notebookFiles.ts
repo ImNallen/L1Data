@@ -18,7 +18,6 @@ import {
   type UnknownKeys,
 } from "../../ipc/bindings";
 import { fileReadErrorText, fileWriteErrorText } from "../../ipc/errors";
-import { databaseKindFor } from "../../state/databaseKind";
 import { homeDb, resolveDb } from "../../state/dbKey";
 import { useLive } from "../../state/live";
 import {
@@ -112,10 +111,9 @@ function sameKind(old: Tab | undefined, meta: CellMeta): old is Tab {
 
 /**
  * A cell the file does not title takes a new cell's title, or keeps the one `reuse` gave the cell at its place, as it keeps
- * that cell's collapse. A table cell browses only on a connection, and SQL Server cells commit automatically.
+ * that cell's collapse. A table cell browses only on a connection.
  */
 function cellTabs(cells: readonly NotebookCell[], db: DatabaseRef | null, reuse: readonly (Tab | undefined)[] = []): Tab[] {
-  const manualOk = databaseKindFor(db, ws().configs) !== "SqlServer";
   const tabs: Tab[] = [];
   cells.forEach(({ meta }, i) => {
     const table = db && meta.table ? { schema: meta.table.schema, table: meta.table.table, page: 0, query: EMPTY_QUERY } : null;
@@ -125,7 +123,7 @@ function cellTabs(cells: readonly NotebookCell[], db: DatabaseRef | null, reuse:
     tabs.push({
       id: old?.id ?? crypto.randomUUID(),
       title: meta.title ?? table?.table ?? untitled,
-      console: { db, mode: meta.manual && manualOk ? "Manual" : "AutoCommit", ...(meta.schema && { schema: meta.schema }) },
+      console: { db, mode: meta.manual ? "Manual" : "AutoCommit", ...(meta.schema && { schema: meta.schema }) },
       table,
       ...(meta.map && { map: { columns: meta.map.columns } }),
       ...(old?.collapsed && { collapsed: true }),

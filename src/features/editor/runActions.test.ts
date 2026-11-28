@@ -319,19 +319,12 @@ it("switches a table tab to manual transactions through console_configure", asyn
   expect(useWorkspace.getState().tabs[id]?.console.mode).toBe("Manual");
 });
 
-it("refuses SQL Server Manual mode before an unopened tab can change commit semantics", async () => {
+it("switches an unopened SQL Server tab to Manual mode", async () => {
   useWorkspace.setState({ configs: { ms: { ...connectionConfig("ms", "SQL Server"), databaseKind: "SqlServer" } } });
   const id = openSqlTab({ db: { connectionId: "ms", database: "shop" } });
-  const calls: string[] = [];
-  mockIPC((cmd) => {
-    if (cmd === "script_params") return [];
-    calls.push(cmd);
-    return null;
-  });
+  mockIPC((cmd) => (cmd === "script_params" ? [] : null));
   await setTabMode(id, "Manual");
-  expect(calls).toEqual([]);
-  expect(useWorkspace.getState().tabs[id]?.console.mode).toBe("AutoCommit");
-  expect(useWorkspace.getState().toast?.text).toContain("SQL Server Manual mode is unavailable");
+  expect(useWorkspace.getState().tabs[id]?.console.mode).toBe("Manual");
 });
 
 it.each(["update", "delete"])("submits the original named %s key after PostgreSQL catalog replacement and keeps refused edits", async (change) => {
