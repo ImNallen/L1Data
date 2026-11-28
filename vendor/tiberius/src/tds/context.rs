@@ -1,4 +1,5 @@
 use super::codec::*;
+use crate::client::TransactionEnds;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,6 +15,7 @@ pub(crate) struct Context {
     pub(crate) server_process_id: Option<u16>,
     pub(crate) server_version: Option<(u8, u8, u16)>,
     pub(crate) session_state_observable: bool,
+    pub(crate) transaction_ends: TransactionEnds,
     last_meta: Option<Arc<TokenColMetaData<'static>>>,
     /// Metadata for COMPUTE (BY) result sets (`ALTMETADATA`), keyed by the
     /// COMPUTE clause id that the matching `ALTROW` rows refer back to.
@@ -53,6 +55,7 @@ impl Context {
             server_process_id: None,
             server_version: None,
             session_state_observable: true,
+            transaction_ends: TransactionEnds::default(),
             last_meta: None,
             alt_metas: HashMap::new(),
             spn: None,

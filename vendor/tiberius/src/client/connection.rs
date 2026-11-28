@@ -371,6 +371,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
     ) -> crate::Result<()> {
         self.ensure_not_poisoned()?;
         self.flushed = false;
+        self.context.transaction_ends = Default::default();
         let packet_size = (self.context.packet_size() as usize) - HEADER_BYTES;
 
         // Frame the login into zeroizable packets off the shared `BytesMut`
@@ -411,6 +412,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
         data: BytesMut,
     ) -> crate::Result<()> {
         self.flushed = false;
+        self.context.transaction_ends = Default::default();
 
         let packet = Packet::new(header, data);
         self.transport.send(packet).await?;

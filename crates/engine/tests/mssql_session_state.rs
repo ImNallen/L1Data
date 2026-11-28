@@ -445,3 +445,23 @@ async fn cancel_retires_the_moved_session_and_transaction_buttons_remain_busy() 
     })
     .await;
 }
+
+#[tokio::test]
+async fn session_state_counts_the_transactions_only_the_latest_response_ended() {
+    let mut client = raw("sa", &password(), "shop").await;
+    for (sql, committed, rolled_back, open) in [
+        ("BEGIN TRANSACTION", 0, 0, true),
+        ("BEGIN TRANSACTION; COMMIT TRANSACTION", 0, 0, true),
+        ("COMMIT TRAN; BEGIN TRAN; ROLLBACK TRAN; BEGIN TRAN; COMMIT TRAN", 2, 1, false),
+        ("SELECT N'reset'", 0, 0, false),
+        ("SET XACT_ABORT ON; BEGIN TRANSACTION; SELECT 1/0", 0, 1, false),
+        ("SET XACT_ABORT OFF", 0, 0, false),
+    ] {
+        let failed = raw_rows(&mut client, sql).await.is_err();
+        assert_eq!(failed, sql.ends_with("1/0"), "{sql}");
+        let state = client.session_state().unwrap();
+        assert_eq!(state.transaction_ends, tiberius::TransactionEnds { committed, rolled_back }, "{sql}");
+        assert_eq!(state.has_transaction, open, "{sql}");
+    }
+    client.close().await.unwrap();
+}

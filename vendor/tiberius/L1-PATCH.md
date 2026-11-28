@@ -16,6 +16,9 @@ files are not included. The crate is excluded from the application workspace.
 `Client::session_state` reads existing server responses without sending SQL.
 It exposes the latest database ENVCHANGE value, presence of the transaction
 descriptor, packet SPID, and LOGINACK major, minor, and build version.
+`transaction_ends` counts the CommitTransaction and RollbackTransaction changes
+in the latest response, and counts DefectTransaction as a rollback. Sending a
+request resets the counts.
 It rejects incomplete responses, missing login fields, and untracked
 distributed or bound-session transaction changes. Cancellation safety is
 unchanged. The caller must discard abandoned or cancelled clients.
