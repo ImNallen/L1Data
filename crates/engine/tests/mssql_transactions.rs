@@ -481,6 +481,28 @@ async fn a_trigger_that_commits_inside_a_held_transaction_warns_and_the_tab_stay
 }
 
 #[tokio::test]
+async fn a_commit_the_batch_may_skip_warns_when_a_trigger_commits() {
+    check(|h| {
+        async move {
+            let trigger = h.object("TRIGGER");
+            h.ok(h.observer, &format!("CREATE TRIGGER dbo.[{trigger}] ON dbo.[{}] AFTER UPDATE AS BEGIN SET NOCOUNT ON; COMMIT TRANSACTION; BEGIN TRANSACTION; END", h.table)).await;
+            let (state, notices) =
+                h.notices(h.tab, &format!("BEGIN TRANSACTION; UPDATE dbo.[{}] SET n=2 WHERE id=1; IF 1=0 COMMIT", h.table)).await;
+            assert!(matches!(state.run, RunState::Finished { outcome: RunOutcome::Ok, .. }), "{:?}", state.run);
+            transaction(&state, 1);
+            assert_eq!(
+                notices,
+                ["WARNING: The transaction was committed during this batch. If a trigger or procedure committed it, Rollback cannot undo the writes made before that commit. A new transaction is open."]
+            );
+            h.engine.console_rollback(h.tab).await.unwrap();
+            assert_eq!(h.scalar(h.observer, &format!("SELECT n FROM dbo.[{}]", h.table)).await, "2", "Rollback undid a trigger-committed write");
+        }
+        .boxed()
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn the_batch_own_commit_and_rollback_are_notices_and_a_batch_without_a_transaction_logs_none() {
     check(|h| {
         async move {
@@ -491,7 +513,7 @@ async fn the_batch_own_commit_and_rollback_are_notices_and_a_batch_without_a_tra
                 (format!("EXEC dbo.[{name}]"), 0, vec![]),
                 (format!("BEGIN TRANSACTION; UPDATE dbo.[{}] SET n=5", h.table), 1, vec![]),
                 ("COMMIT TRANSACTION; BEGIN TRANSACTION".into(), 1, vec!["NOTICE: Transaction committed. A new transaction is open."]),
-                ("IF @@TRANCOUNT > 0 ROLLBACK".into(), 0, vec!["NOTICE: Transaction rolled back."]),
+                ("IF @@TRANCOUNT > 0 ROLLBACK".into(), 0, vec!["WARNING: The transaction was rolled back during this batch, so its writes were undone."]),
                 (format!("BEGIN TRANSACTION; UPDATE dbo.[{}] SET n=6; COMMIT", h.table), 0, vec!["NOTICE: Transaction committed."]),
             ] {
                 let (state, notices) = h.notices(h.tab, &sql).await;

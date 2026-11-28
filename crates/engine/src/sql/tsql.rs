@@ -638,6 +638,8 @@ pub(crate) struct TransactionControl {
     pub commit: bool,
     pub rollback: bool,
     pub implicit: bool,
+    /// The batch has `IF`, `WHILE`, `GOTO`, `RETURN` or `BEGIN TRY`, so its own `COMMIT` or `ROLLBACK` may not run.
+    pub branches: bool,
 }
 
 impl TransactionControl {
@@ -653,9 +655,11 @@ pub(crate) fn transaction_control(text: &str) -> TransactionControl {
         match transaction_at(&tokens, i) {
             Some(StmtKind::Begin) => control.begin = true,
             Some(StmtKind::Commit) => control.commit = true,
-            Some(StmtKind::Rollback | StmtKind::RollbackTo) => control.rollback = true,
+            Some(StmtKind::Rollback) => control.rollback = true,
             _ => control.implicit |= token.word("IMPLICIT_TRANSACTIONS"),
         }
+        control.branches |= ["IF", "WHILE", "GOTO", "RETURN"].iter().any(|w| token.word(w))
+            || token.word("BEGIN") && word_at(&tokens, i + 1, "TRY");
     }
     control
 }
@@ -1112,13 +1116,30 @@ mod tests {
 
     #[test]
     fn transaction_control_reads_only_keywords_the_batch_itself_runs() {
-        let control = |begin, commit, rollback| TransactionControl { begin, commit, rollback, implicit: false };
+        let control =
+            |begin, commit, rollback| TransactionControl { begin, commit, rollback, implicit: false, branches: false };
+        let branching =
+            |begin, commit, rollback| TransactionControl { branches: true, ..control(begin, commit, rollback) };
         for (text, expected) in [
             ("UPDATE t SET n = 1", control(false, false, false)),
             ("BEGIN TRANSACTION; UPDATE t SET n = 1; COMMIT", control(true, true, false)),
             ("begin distributed tran; commit work", control(true, true, false)),
-            ("IF @@TRANCOUNT > 0 ROLLBACK", control(false, false, true)),
-            ("SAVE TRAN s; ROLLBACK TRAN s", control(false, false, true)),
+            ("IF @@TRANCOUNT > 0 ROLLBACK", branching(false, false, true)),
+            ("BEGIN TRANSACTION; UPDATE t SET n = 2; IF 1=0 COMMIT", branching(true, true, false)),
+            ("SAVE TRAN s; UPDATE t SET n = 1; ROLLBACK TRAN s", control(false, false, false)),
+            ("ROLLBACK TRANSACTION @s", control(false, false, false)),
+            (
+                "BEGIN TRY BEGIN TRANSACTION; UPDATE t SET n = 1; COMMIT END TRY BEGIN CATCH ROLLBACK END CATCH",
+                branching(true, true, true),
+            ),
+            ("WHILE @@TRANCOUNT > 0 COMMIT", branching(false, true, false)),
+            ("COMMIT; GOTO done; done: SELECT 1", branching(false, true, false)),
+            ("RETURN; COMMIT", branching(false, true, false)),
+            (
+                "BEGIN TRANSACTION; UPDATE t SET n = CASE WHEN n > 0 THEN 1 ELSE 2 END; COMMIT",
+                control(true, true, false),
+            ),
+            ("SELECT TRY_CAST('1' AS int), [if], \"while\", 'GOTO'; COMMIT", control(false, true, false)),
             (
                 "SET IMPLICIT_TRANSACTIONS ON; UPDATE t SET n = 1",
                 TransactionControl { implicit: true, ..control(false, false, false) },
@@ -1126,7 +1147,7 @@ mod tests {
             ("SELECT 'COMMIT', N'ROLLBACK', [commit], \"rollback\", t.commit FROM t", control(false, false, false)),
             ("-- COMMIT\n/* ROLLBACK /* BEGIN TRAN */ */ SELECT 1", control(false, false, false)),
             ("EXEC (N'COMMIT; BEGIN TRANSACTION')", control(false, false, false)),
-            ("BEGIN TRY SELECT 1 END TRY BEGIN CATCH SELECT 2 END CATCH", control(false, false, false)),
+            ("BEGIN TRY SELECT 1 END TRY BEGIN CATCH SELECT 2 END CATCH", branching(false, false, false)),
             ("SELECT 'unclosed; COMMIT", control(false, false, false)),
         ] {
             assert_eq!(transaction_control(text), expected, "{text}");

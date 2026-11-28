@@ -448,7 +448,10 @@ fn observe_ends(client: &TdsClient, database: &str) -> Result<(TxnState, Transac
 #[derive(Clone, Copy, PartialEq)]
 enum Ender {
     Nobody,
+    /// The batch's own `COMMIT` or `ROLLBACK`, in a batch without control flow that could skip it.
     Batch,
+    /// The batch has its own `COMMIT` or `ROLLBACK`, but control flow means it may not have run.
+    Unknown,
     Server,
 }
 
@@ -459,28 +462,32 @@ fn transaction_notice(
     after: TxnState,
 ) -> Option<OutputBody> {
     let user_transaction = before == TxnState::Open || after == TxnState::Open || typed.any();
-    let ender = |ended: u32, typed: bool| match (ended > 0, typed, user_transaction) {
-        (false, ..) | (true, false, false) => Ender::Nobody,
-        (true, true, _) => Ender::Batch,
-        (true, false, true) => Ender::Server,
+    let ender = |ended: u32, keyword: bool| match (ended > 0, keyword, typed.branches, user_transaction) {
+        (false, ..) | (true, false, _, false) => Ender::Nobody,
+        (true, true, false, _) => Ender::Batch,
+        (true, true, true, _) => Ender::Unknown,
+        (true, false, _, true) => Ender::Server,
     };
     let kinds = [
         (
             ender(ends.committed, typed.commit),
             "Transaction committed.",
+            "The transaction was committed during this batch. If a trigger or procedure committed it, Rollback cannot undo the writes made before that commit.",
             "Server code such as a trigger committed the transaction during this batch, so Rollback cannot undo the writes made before that commit.",
         ),
         (
             ender(ends.rolled_back, typed.rollback),
             "Transaction rolled back.",
+            "The transaction was rolled back during this batch, so its writes were undone.",
             "SQL Server rolled back the transaction during this batch, so its writes were undone.",
         ),
     ];
     let mut sentences: Vec<&str> = kinds
         .iter()
-        .filter_map(|&(ender, batch, server)| match ender {
+        .filter_map(|&(ender, batch, unknown, server)| match ender {
             Ender::Nobody => None,
             Ender::Batch => Some(batch),
+            Ender::Unknown => Some(unknown),
             Ender::Server => Some(server),
         })
         .collect();
@@ -490,7 +497,7 @@ fn transaction_notice(
     if after == TxnState::Open {
         sentences.push("A new transaction is open.");
     }
-    let warned = kinds.iter().any(|&(ender, ..)| ender == Ender::Server);
+    let warned = kinds.iter().any(|&(ender, ..)| matches!(ender, Ender::Unknown | Ender::Server));
     Some(OutputBody::Notice {
         severity: if warned { "WARNING" } else { "NOTICE" }.into(),
         message: sentences.join(" "),
@@ -544,6 +551,10 @@ mod transaction_notice_tests {
         let warning = |message: String| Some(format!("WARNING: {message}"));
         let notice = |message: &str| Some(format!("NOTICE: {message}"));
         let open = "A new transaction is open.";
+        let maybe_commit = "The transaction was committed during this batch. If a trigger or procedure committed it, Rollback cannot undo the writes made before that commit.";
+        let maybe_rollback = "The transaction was rolled back during this batch, so its writes were undone.";
+        let try_catch =
+            "BEGIN TRY BEGIN TRANSACTION; UPDATE t SET n = 1; COMMIT END TRY BEGIN CATCH ROLLBACK END CATCH";
         for (ends, sql, before, after, expected) in [
             ((0, 0), "UPDATE t SET n = 1", Open, Open, None),
             ((1, 0), "UPDATE t SET n = 1", Open, Open, warning(format!("{commit} {open}"))),
@@ -573,7 +584,31 @@ mod transaction_notice_tests {
                 Open,
                 notice("Transaction committed. A new transaction is open."),
             ),
-            ((0, 1), "IF @@TRANCOUNT > 0 ROLLBACK", Open, Idle, notice("Transaction rolled back.")),
+            ((0, 1), "IF @@TRANCOUNT > 0 ROLLBACK", Open, Idle, warning(maybe_rollback.into())),
+            (
+                (1, 0),
+                "BEGIN TRANSACTION; UPDATE t SET n = 2; IF 1=0 COMMIT",
+                Idle,
+                Open,
+                warning(format!("{maybe_commit} {open}")),
+            ),
+            ((0, 1), "SAVE TRAN s; UPDATE t SET n = 1; ROLLBACK TRAN s", Open, Idle, warning(rollback.into())),
+            (
+                (1, 0),
+                "SAVE TRAN s; UPDATE t SET n = 1; ROLLBACK TRAN s",
+                Open,
+                Open,
+                warning(format!("{commit} {open}")),
+            ),
+            ((1, 0), try_catch, Idle, Idle, warning(maybe_commit.into())),
+            ((0, 1), try_catch, Idle, Idle, warning(maybe_rollback.into())),
+            (
+                (1, 0),
+                "BEGIN TRANSACTION; UPDATE t SET n = CASE WHEN n > 0 THEN 1 ELSE 2 END; COMMIT",
+                Idle,
+                Idle,
+                notice("Transaction committed."),
+            ),
             ((1, 0), "EXEC p", Idle, Idle, None),
             ((0, 1), "UPDATE t SET n = 1", Idle, Idle, None),
         ] {
