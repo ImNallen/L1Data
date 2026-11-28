@@ -651,6 +651,9 @@ impl TransactionControl {
 pub(crate) fn transaction_control(text: &str) -> TransactionControl {
     let mut control = TransactionControl::default();
     let Ok(tokens) = significant(text) else { return control };
+    if defines_module(&tokens) {
+        return control;
+    }
     for (i, token) in tokens.iter().enumerate() {
         match transaction_at(&tokens, i) {
             Some(StmtKind::Begin) => control.begin = true,
@@ -662,6 +665,15 @@ pub(crate) fn transaction_control(text: &str) -> TransactionControl {
             || token.word("BEGIN") && word_at(&tokens, i + 1, "TRY");
     }
     control
+}
+
+/// `CREATE` or `ALTER` of a procedure, function, trigger, or view, which must be the whole batch. Its body is stored, not run.
+fn defines_module(tokens: &[Token<'_>]) -> bool {
+    let at = if word_at(tokens, 1, "OR") && word_at(tokens, 2, "ALTER") { 3 } else { 1 };
+    if !(word_at(tokens, 0, "CREATE") || word_at(tokens, 0, "ALTER")) {
+        return false;
+    }
+    ["PROC", "PROCEDURE", "FUNCTION", "TRIGGER", "VIEW"].iter().any(|w| word_at(tokens, at, w))
 }
 
 /// Whether describing this batch before it runs tells which table columns its first result set shows.
@@ -1149,6 +1161,10 @@ mod tests {
             ("EXEC (N'COMMIT; BEGIN TRANSACTION')", control(false, false, false)),
             ("BEGIN TRY SELECT 1 END TRY BEGIN CATCH SELECT 2 END CATCH", branching(false, false, false)),
             ("SELECT 'unclosed; COMMIT", control(false, false, false)),
+            ("CREATE PROCEDURE p AS BEGIN TRANSACTION; UPDATE t SET n = 1; COMMIT", control(false, false, false)),
+            ("-- note\nALTER PROC p AS IF 1=1 ROLLBACK", control(false, false, false)),
+            ("CREATE OR ALTER TRIGGER tr ON t AFTER UPDATE AS COMMIT; BEGIN TRANSACTION", control(false, false, false)),
+            ("CREATE TABLE t (n int); COMMIT", control(false, true, false)),
         ] {
             assert_eq!(transaction_control(text), expected, "{text}");
         }

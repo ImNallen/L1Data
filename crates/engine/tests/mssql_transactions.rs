@@ -668,6 +668,19 @@ async fn a_manual_batch_with_its_own_transaction_control_runs_natively() {
                 "transaction control after the first statement counts too"
             );
             assert_eq!(h.scalar(h.observer, &format!("SELECT n FROM dbo.[{table}]")).await, "5");
+
+            let name = h.procedure();
+            let (state, log) =
+                h.log(h.tab, &format!("CREATE PROCEDURE dbo.[{name}] AS BEGIN TRANSACTION; SELECT 1; COMMIT")).await;
+            transaction(&state, 1);
+            assert_eq!(
+                log,
+                [BEGIN],
+                "a stored body's COMMIT does not run, so the definition stays in the app's transaction"
+            );
+            h.engine.console_rollback(h.tab).await.unwrap();
+            let defined = format!("SELECT COUNT_BIG(*) FROM sys.procedures WHERE name=N'{name}'");
+            assert_eq!(h.scalar(h.observer, &defined).await, "0");
         }
         .boxed()
     })
