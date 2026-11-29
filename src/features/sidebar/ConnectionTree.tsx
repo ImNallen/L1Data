@@ -60,7 +60,7 @@ import { focusTable } from "../schemaMap/views";
 import { columnType, defaultText, indexText, keyText, triggerText, type RowText } from "./detailText";
 import { databaseCount, schemaCount } from "./pickers";
 import { PickerPill, type PickerTarget } from "./VisibilityPopover";
-import { INDENT, VirtualTree, type RowNode, type TintGroup, type TreeNode } from "./VirtualTree";
+import { CHEVRON_W, guideUnder, INDENT, VirtualTree, type RowNode, type TintGroup, type TreeNode } from "./VirtualTree";
 import type { ShownCount } from "./pickers";
 
 type Expanded = { has(key: string): boolean; toggle(key: string, open?: boolean): void };
@@ -644,6 +644,8 @@ function NotebookMarker({ db, testId }: { db: DatabaseRef; testId: string }) {
   );
 }
 
+const CONNECTION_INDENT = 6;
+
 /** A catalog that is loading or failed, as the live regions outside the tree say it. */
 type CatalogNews = { loading: string[]; failed: string[] };
 
@@ -663,7 +665,7 @@ function databaseRows(b: Build, news: CatalogNews, path: TreePath, db: DatabaseR
     open,
     picker: target,
     // Browsing, a database sits under its connection's icon, tied to it by a guide line, rather than a full level in.
-    ...(b.browse && { height: 28, indent: 26, guide: true }),
+    ...(b.browse && { height: 28, indent: 26, guide: guideUnder(CONNECTION_INDENT) }),
     onClick: () => (b.browse ? b.browse.select(db) : b.expanded.toggle(me.key)),
     menu: () => <CellMenu db={db} />,
     view: (active) => ({
@@ -950,7 +952,7 @@ function connectionRows(b: Build, news: CatalogNews, config: ConnectionConfig, s
     expandable: true,
     open: open && connected,
     strong: true,
-    ...(b.browse && { height: 30, indent: 6, gapBefore: b.out.length > 0 }),
+    ...(b.browse && { height: 30, indent: CONNECTION_INDENT, gapBefore: b.out.length > 0 }),
     picker: target,
     onClick: () => {
       if (connected || state?.status.kind === "Connecting") b.expanded.toggle(path.key);
@@ -984,8 +986,15 @@ function connectionRows(b: Build, news: CatalogNews, config: ConnectionConfig, s
   for (const d of shown) databaseRows(b, news, path, { connectionId: config.id, database: d.name }, d, views);
 }
 
-/** The object list hangs off its schema headings: a table's icon lines up with its schema's name, and deeper rows step in from there. */
-const objectIndent = (nodes: TreeNode[]): TreeNode[] => nodes.map((n) => (n.kind === "row" ? { ...n, indent: 6 + Math.max(0, n.depth - 1) * INDENT } : n));
+const SCHEMA_INDENT = 6;
+
+/** The object list hangs off its schema headings. A schema's objects step in past a guide line through its chevron, and deeper rows step in from there. */
+function objectIndent(n: TreeNode, underSchema: boolean): TreeNode {
+  const guided = underSchema && n.depth > 0;
+  const placed = guided ? { ...n, guide: guideUnder(SCHEMA_INDENT) } : n;
+  if (placed.kind === "note") return placed;
+  return { ...placed, indent: SCHEMA_INDENT + (guided ? CHEVRON_W : 0) + Math.max(0, n.depth - 1) * INDENT };
+}
 
 const SKELETON = [148, 112, 176, 96, 132, 160, 104];
 
@@ -1044,9 +1053,11 @@ export function ConnectionTree({ ref, scope }: { ref: RefObject<HTMLDivElement |
           note(b, "objects-status", 0, 40, () => <p className="px-3 py-3 text-ui-12 text-dim">{failed ?? "Connect to load database objects."}</p>);
         else note(b, "objects-status", 0, 34 + SKELETON.length * 26, () => <ObjectsLoading />);
       }
+      let schemaEnd = 0;
       if (view) {
         for (const schema of view.catalog.schemas.filter((s) => !state || state.shownSchemas.includes(s.name)))
           schemaRows(b, databasePath(configs, scope.db), 0, scope.db, schema, view.catalog.version);
+        schemaEnd = b.out.length;
         objectGroup(
           b,
           part(databasePath(configs, scope.db), "#extensions"),
@@ -1057,7 +1068,7 @@ export function ConnectionTree({ ref, scope }: { ref: RefObject<HTMLDivElement |
           view.catalog.extensions.map((ext) => ({ oid: ext.oid, name: ext.name, detail: ext.version, target: { kind: "Extension", oid: ext.oid } })),
         );
       }
-      b.out = objectIndent(b.out);
+      b.out = b.out.map((n, i) => objectIndent(n, i < schemaEnd));
       return { b, news };
     }
     if (scope?.kind === "databases") b.browse = scope;

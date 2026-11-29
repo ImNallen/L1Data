@@ -63,6 +63,22 @@ it("lists tables, then views, then the schema's other objects, with no category 
   expect(screen.queryByRole("textbox")).toBeNull();
 });
 
+it("hangs an open schema's objects off one guide line, and draws none for the schema or Extensions", async () => {
+  const catalog = { ...shopCatalog("p", 1), extensions: [{ oid: 1, name: "pgcrypto", quoted: "pgcrypto", version: "1.3" }] };
+  useCatalog.setState({ views: { [dbKey(catalog.db)]: buildCatalogView(catalog) } });
+  const user = userEvent.setup();
+  render(<Sidebar hosted={null} />);
+  await user.click(screen.getByTestId("tree-node-Postgres/shop/public/#functions"));
+  await user.click(screen.getByTestId("tree-node-Postgres/shop/#extensions"));
+  const guide = (path: string) => within(screen.getByTestId(`tree-node-Postgres/shop/${path}`)).queryByTestId("tree-guide")?.style.left ?? null;
+  expect(guide("public")).toBeNull();
+  const under = ["public/addresses", "public/paid_orders", "public/#functions", "public/#functions/apply_coupon"].map(guide);
+  expect(new Set(under).size).toBe(1);
+  expect(under[0]).not.toBeNull();
+  expect(guide("#extensions")).toBeNull();
+  expect(guide("#extensions/pgcrypto")).toBeNull();
+});
+
 it("puts Queries and new connection at the right of the header, and Settings and Usage at the left of the footer", () => {
   render(<Sidebar hosted={null} />);
   const ids = (testId: string) => [...screen.getByTestId(testId).querySelectorAll("button")].map((b) => b.dataset.testid);
