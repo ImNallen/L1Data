@@ -492,7 +492,7 @@ mod tests {
     use super::*;
 
     const IPC_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/ipc.rs");
-    const ENGINE_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../crates/engine/src/lib.rs");
+    const ENGINE_SRC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../crates/engine/src");
 
     /// The body of `pub fn <name>(`, by brace count.
     fn sync_fn_body<'a>(source: &'a str, name: &str) -> Option<&'a str> {
@@ -523,7 +523,14 @@ mod tests {
         const NEEDS_RUNTIME: [&str; 5] =
             ["tokio::spawn(", "tokio::task::spawn", "spawn_blocking(", "Handle::current(", "block_on("];
         let ipc = std::fs::read_to_string(IPC_PATH).unwrap();
-        let engine = std::fs::read_to_string(ENGINE_PATH).unwrap();
+        let root = std::path::Path::new(ENGINE_SRC);
+        let mut sources = vec![std::fs::read_to_string(root.join("lib.rs")).unwrap()];
+        for entry in root.join("api").read_dir().unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|ext| ext == "rs") {
+                sources.push(std::fs::read_to_string(path).unwrap());
+            }
+        }
         let mut checked = 0;
         for command in ipc.split("#[tauri::command]").skip(1) {
             let Some(signature) = command.lines().find(|l| l.starts_with("pub fn ")) else { continue };
@@ -533,8 +540,10 @@ mod tests {
                 .nth(1)
                 .map(|rest| rest.split('(').next().unwrap())
                 .unwrap_or_else(|| panic!("no engine call in {signature}"));
-            let engine_body =
-                sync_fn_body(&engine, method).unwrap_or_else(|| panic!("Engine::{method} is not a sync method"));
+            let engine_body = sources
+                .iter()
+                .find_map(|source| sync_fn_body(source, method))
+                .unwrap_or_else(|| panic!("Engine::{method} is not a sync method"));
             for pattern in NEEDS_RUNTIME {
                 assert!(!engine_body.contains(pattern), "{signature} is sync but Engine::{method} calls {pattern}");
             }

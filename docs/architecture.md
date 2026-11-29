@@ -740,7 +740,7 @@ Table data tabs need no extra command to read. A table tab sends `RunRequest::Ta
 
 Writing uses one command, `table_apply(tab, TableChanges)`. It borrows the tab's session the way Commit and Rollback do, and runs deletes, then updates, then inserts. With no transaction open, auto-commit mode wraps them in `BEGIN … COMMIT`, and manual mode leaves them in a new open transaction. Inside an open transaction they run under a savepoint, so a failure leaves that transaction as it was. Rows to update or delete are found by their full primary key, and each statement must affect exactly one row. Otherwise everything rolls back, and the error names the change that failed.
 
-### Engine (crates/engine/src/lib.rs, the deep module)
+### Engine (crates/engine/src/lib.rs and crates/engine/src/api/)
 
 ```rust
 pub struct Engine { shared: Arc<Shared> }
@@ -1096,7 +1096,8 @@ Cargo.toml                    # workspace: crates/engine, crates/dev-bridge, src
 package.json  vite.config.ts  tsconfig.json  index.html
 README.md  AGENTS.md  CLAUDE.md   # AGENTS.md holds instructions for coding agents; CLAUDE.md imports it
 crates/engine/
-  src/lib.rs                  # Engine facade
+  src/lib.rs                  # Engine startup, shared state and runtime
+  src/api/                    # Engine commands and helpers grouped by area
   src/model.rs                # every IPC type (single source)
   src/connection.rs           # ConnectParams, TLS (postgres-native-tls), Live/ConnSlot/ConnEntry, metadata session, draft_from_url
   src/session.rs              # Session: client + driver task + notices + death watch; CancelHandle

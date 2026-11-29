@@ -1,5 +1,13 @@
-
 use super::*;
+use crate::connection::{CatalogSlot, ConnSlot, DbSlot, Instance};
+use crate::console::{SessionSlot, Work};
+use crate::secrets::SecretSlot;
+use crate::view::{ConnectionView, Known};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 async fn engine() -> (Arc<Engine>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
