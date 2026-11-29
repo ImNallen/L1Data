@@ -1,4 +1,3 @@
-import { beginImport } from "../results/importState";
 import {
   BracesIcon,
   CheckCheckIcon,
@@ -43,25 +42,24 @@ import {
   type TypeKind,
 } from "../../ipc/bindings";
 import { isViewKind, useCatalog, viewFor, type CatalogView } from "../../state/catalog";
-import { connectErrorText, detailErrorText } from "../../ipc/errors";
+import { connectErrorText } from "../../ipc/errors";
 import { DATABASE_LABEL, databaseKindFor } from "../../state/databaseKind";
 import { dbKey, sameDb, type DbKey } from "../../state/dbKey";
 import { instanceOf, useLive } from "../../state/live";
 import { detailKey, useRelationDetail, type DetailEntry } from "../../state/relationDetail";
 import { connectionTone, notebookActivity, type Tone } from "../../state/status";
 import { activeTab, tabTarget, useWorkspace, type RelationRef } from "../../state/workspace";
-import { ContextMenuItem, ContextMenuSeparator, ContextSubmenu, Spinner, StatusDot, cx } from "../../ui/primitives";
-import { connect, confirmDelete, disconnect, refreshCatalog, refreshConnection } from "../connections/connectionActions";
+import { Spinner, StatusDot, cx } from "../../ui/primitives";
+import { connect, refreshCatalog } from "../connections/connectionActions";
 import { ConnectionColorDot, EnvironmentBadge, EnvironmentIcon, connectionColor } from "../connections/connectionColors";
-import { insertIntoActive, openMapTab, openSqlTab, openTableTab } from "../editor/runActions";
+import { insertIntoActive, openTableTab } from "../editor/runActions";
 import { useRunningNotebooks } from "../notebooks/notebookRun";
-import { tableKey } from "../schemaMap/model";
-import { focusTable } from "../schemaMap/views";
 import { columnType, defaultText, indexText, keyText, triggerText, type RowText } from "./detailText";
 import { databaseCount, schemaCount } from "./pickers";
 import { PickerPill, type PickerTarget } from "./VisibilityPopover";
 import { CHEVRON_W, guideUnder, INDENT, VirtualTree, type RowNode, type TintGroup, type TreeNode } from "./VirtualTree";
 import type { ShownCount } from "./pickers";
+import { CellMenu, ScriptMenuItem, RelationMenu, ConnectionMenu } from "./TreeMenus";
 
 type Expanded = { has(key: string): boolean; toggle(key: string, open?: boolean): void };
 
@@ -120,65 +118,6 @@ function row(b: Build, at: TreePath, node: Omit<RowNode, "kind" | "tint" | "key"
 
 function note(b: Build, key: string, depth: number, size: number, render: () => ReactNode): void {
   b.out.push({ kind: "note", key, depth, tint: b.tint, size, render });
-}
-
-function NewMenu({ db }: { db: DatabaseRef }) {
-  return (
-    <ContextSubmenu label="New" testId="tree-menu-new">
-      <ContextMenuItem testId="tree-menu-query-console" onSelect={() => openSqlTab({ db })}>
-        Query Console
-      </ContextMenuItem>
-    </ContextSubmenu>
-  );
-}
-
-function CellMenu({ db, schema }: { db: DatabaseRef; schema?: string }) {
-  return (
-    <>
-      <ContextMenuItem testId="tree-menu-schema-map" onSelect={() => openMapTab({ db, schema: schema ?? null })}>
-        Add schema map cell
-      </ContextMenuItem>
-      <NewMenu db={db} />
-    </>
-  );
-}
-
-export async function openObjectScript(db: DatabaseRef, target: ScriptTarget): Promise<void> {
-  const res = await commands.objectScript(db, target);
-  if (res.status === "error") return useWorkspace.getState().notify(detailErrorText(res.error));
-  openSqlTab({ db, text: res.data.text, title: res.data.title });
-  if (res.data.warnings.length > 0) useWorkspace.getState().notify(`L1 Data could not script: ${res.data.warnings.join("; ")}.`);
-}
-
-function ScriptMenuItem({ db, target, label }: { db: DatabaseRef; target: ScriptTarget; label: string }) {
-  return (
-    <ContextMenuItem
-      testId={label === "Script as CREATE" ? "tree-menu-script-create" : "tree-menu-open-source"}
-      onSelect={() => void openObjectScript(db, target)}
-    >
-      {label}
-    </ContextMenuItem>
-  );
-}
-
-function RelationMenu({ db, schema, rel }: { db: DatabaseRef; schema: string; rel: Relation }) {
-  return (
-    <>
-      <ScriptMenuItem db={db} target={{ kind: "Relation", oid: rel.oid }} label="Script as CREATE" />
-      {!isViewKind(rel.kind) && (
-        <ContextMenuItem testId="tree-menu-show-in-map" onSelect={() => focusTable(openMapTab({ db, schema }), tableKey(schema, rel.name))}>
-          Show in schema map
-        </ContextMenuItem>
-      )}
-      {(rel.kind === "Table" || rel.kind === "PartitionedTable") && (
-        <ContextMenuItem testId="tree-menu-import" onSelect={() => void beginImport({ db, schema, table: rel.name, oid: rel.oid })}>
-          Import CSV…
-        </ContextMenuItem>
-      )}
-      <ContextMenuSeparator />
-      <NewMenu db={db} />
-    </>
-  );
 }
 
 /** A schema reads as a heading over its objects. */
@@ -598,29 +537,6 @@ export function schemaNodes(path: TreePath, depth: number, db: DatabaseRef, sche
   const b = build(expanded);
   schemaRows(b, path, depth, db, schema, version);
   return b.out;
-}
-
-function ConnectionMenu({ config, shown }: { config: ConnectionConfig; shown: DatabaseRef[] | null }) {
-  const connected = shown !== null;
-  const open = useWorkspace((s) => s.open);
-  return (
-    <>
-      {connected ? (
-        <ContextMenuItem onSelect={() => void disconnect(config.id)}>Disconnect</ContextMenuItem>
-      ) : (
-        <ContextMenuItem onSelect={() => void connect(config.id)}>Connect</ContextMenuItem>
-      )}
-      <ContextMenuItem onSelect={() => openSqlTab({ db: shown?.[0] ?? { connectionId: config.id, database: config.database } })}>New SQL tab</ContextMenuItem>
-      {connected && <ContextMenuItem onSelect={() => void refreshConnection(config.id)}>Refresh catalog</ContextMenuItem>}
-      <ContextMenuSeparator />
-      <ContextMenuItem testId="conn-edit" onSelect={() => open({ kind: "connection", editing: config.id })}>
-        Edit…
-      </ContextMenuItem>
-      <ContextMenuItem danger onSelect={() => void confirmDelete(config.id)}>
-        Delete
-      </ContextMenuItem>
-    </>
-  );
 }
 
 /** Switching notebooks leaves their sessions alive, so a database row says when its notebook is still at work. */
