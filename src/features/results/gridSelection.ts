@@ -103,10 +103,7 @@ export function selectionTouchesPending(
 
 export function inSelection(sel: Selection, row: number, col: number): boolean {
   if (!sel) return false;
-  const r0 = Math.min(sel.anchor.row, sel.focus.row);
-  const r1 = Math.max(sel.anchor.row, sel.focus.row);
-  const c0 = Math.min(sel.anchor.col, sel.focus.col);
-  const c1 = Math.max(sel.anchor.col, sel.focus.col);
+  const { r0, r1, c0, c1 } = selectionBounds(sel);
   return row >= r0 && row <= r1 && col >= c0 && col <= c1;
 }
 
@@ -119,10 +116,8 @@ export async function copySelection(
   pending: (row: number, col: number) => CellValue | undefined,
 ) {
   const notify = useWorkspace.getState().notify;
-  const r0 = Math.min(sel.anchor.row, sel.focus.row);
-  const r1 = Math.min(Math.max(sel.anchor.row, sel.focus.row), total - 1);
-  const c0 = Math.min(sel.anchor.col, sel.focus.col);
-  const c1 = Math.max(sel.anchor.col, sel.focus.col);
+  const { r0, r1: lastRow, c0, c1 } = selectionBounds(sel);
+  const r1 = Math.min(lastRow, total - 1);
   if (r1 - r0 + 1 > COPY_ROW_LIMIT) {
     notify(`Copy is limited to ${groupCount(COPY_ROW_LIMIT)} rows. Use Export for the full result.`);
     return;

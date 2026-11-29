@@ -2,13 +2,17 @@ use crate::model::*;
 use crate::{Engine, aggregate, export, plan, profile, results, showplan, sql};
 
 impl Engine {
+    fn result_set(&self, r: ResultRef) -> Result<std::sync::Arc<results::ResultSet>, ResultError> {
+        self.shared.result_set(r).ok_or(ResultError::Gone)
+    }
+
     pub fn result_page(&self, r: ResultRef, start: u32, len: u32) -> Result<RowPage, ResultError> {
-        let set = self.shared.result_set(r).ok_or(ResultError::Gone)?;
+        let set = self.result_set(r)?;
         set.page(start, len).ok_or(ResultError::OutOfRange)
     }
 
     pub fn result_cell(&self, r: ResultRef, row: u32, col: u16) -> Result<Option<String>, ResultError> {
-        let set = self.shared.result_set(r).ok_or(ResultError::Gone)?;
+        let set = self.result_set(r)?;
         set.cell(row, col).ok_or(ResultError::OutOfRange)
     }
 
@@ -18,7 +22,7 @@ impl Engine {
         cell: ResultCell,
         query: String,
     ) -> Result<bool, ResultError> {
-        let set = self.shared.result_set(r).ok_or(ResultError::Gone)?;
+        let set = self.result_set(r)?;
         let shared = self.shared.clone();
         self.shared
             .runtime
@@ -33,7 +37,7 @@ impl Engine {
         query: String,
         direction: ResultFindDirection,
     ) -> Result<ResultFind, ResultError> {
-        let set = self.shared.result_set(r).ok_or(ResultError::Gone)?;
+        let set = self.result_set(r)?;
         let shared = self.shared.clone();
         self.shared
             .runtime
@@ -48,7 +52,7 @@ impl Engine {
         rows: RowSpan,
         cols: ColSpan,
     ) -> Result<CellAggregate, ResultError> {
-        let set = self.shared.result_set(r).ok_or(ResultError::Gone)?;
+        let set = self.result_set(r)?;
         self.shared
             .runtime
             .spawn_blocking(move || {
@@ -66,7 +70,7 @@ impl Engine {
         y: u16,
         max_points: u32,
     ) -> Result<ChartSeries, ResultError> {
-        let set = self.shared.result_set(r).ok_or(ResultError::Gone)?;
+        let set = self.result_set(r)?;
         self.shared
             .runtime
             .spawn_blocking(move || set.series(x, y, max_points))
@@ -75,7 +79,7 @@ impl Engine {
     }
 
     pub async fn result_profile(&self, r: ResultRef, col: u16) -> Result<ColumnProfile, ResultError> {
-        let set = self.shared.result_set(r).ok_or(ResultError::Gone)?;
+        let set = self.result_set(r)?;
         self.shared
             .runtime
             .spawn_blocking(move || Ok(profile::profile(&set.column(col)?)))
@@ -152,7 +156,7 @@ impl Engine {
     }
 
     pub fn result_plan(&self, r: ResultRef) -> Result<Plan, ResultError> {
-        let set = self.shared.result_set(r).ok_or(ResultError::Gone)?;
+        let set = self.result_set(r)?;
         if set.meta().truncated.is_some() {
             return Err(ResultError::NotAPlan { what: "The plan was truncated.".into() });
         }
