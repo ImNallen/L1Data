@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { commands, type DatabaseRef } from "../../ipc/bindings";
 import { activeId, useWorkspace } from "../../state/workspace";
 import { dropEditor, textOf } from "../editor/editorStates";
-import { openObjectScript } from "./ConnectionTree";
+import { openObjectScript } from "./TreeMenus";
 
 const shop: DatabaseRef = { connectionId: "pg", database: "shop" };
 

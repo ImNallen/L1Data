@@ -97,6 +97,7 @@ async fn haiku_answers_resumes_and_waits_for_an_approval() {
     })
     .await
     .unwrap();
+    engine.set_settings(Settings { assistant_access: AssistantAccess::Full, ..engine.settings() }).unwrap();
     let mut smoke = Smoke { events: engine.subscribe(), engine };
 
     let started = Instant::now();

@@ -29,7 +29,8 @@ import { Overlays } from "../../shell/Overlays";
 import { shopCatalog } from "../../testing/shopCatalog";
 import { dropEditor } from "../editor/editorStates";
 import type { EditTarget } from "./editTarget";
-import { gridEditing, gridKeyColumns, HeaderIcon, nextFocus, primaryKeyColumns, ResultGrid, selectRows } from "./ResultGrid";
+import { gridEditing, gridKeyColumns, HeaderIcon, primaryKeyColumns, ResultGrid } from "./ResultGrid";
+import { nextFocus, selectRows } from "./gridSelection";
 import { acceptSelectionTotals, type SelectionSlot } from "./selectionTotals";
 
 const iconOf = (category: TypeCategory, primaryKey = false) => {
