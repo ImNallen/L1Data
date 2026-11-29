@@ -1,6 +1,7 @@
-
 use super::*;
 use serde_json::json;
+use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 #[test]
 fn struct_variant_fields_are_camel_case_and_tags_keep_variant_names() {
