@@ -4,7 +4,7 @@ import type { DatabaseRef, FunctionInfo, SchemaInfo } from "../../ipc/bindings";
 import { activeId, shownNotebook, useWorkspace, type Tab } from "../../state/workspace";
 import { connectionConfig } from "../../testing/connections";
 import { dropEditor, editorStateOf, insertAtCursor, moveCursor, seedEditor, textOf } from "../editor/editorStates";
-import { connectionPath, filteredSchemaNodes, insertRoutine, schemaNodes } from "./ConnectionTree";
+import { connectionPath, insertRoutine, schemaNodes } from "./ConnectionTree";
 import { cellsState, moveCell } from "../../testing/notebooks";
 
 const postgres = { connectionId: "pg", database: "shop" };
@@ -142,12 +142,7 @@ it("checks the destination when double-clicked after its target changes", () => 
   expectRefused(row.onDoubleClick);
 });
 
-it.each(
-  crossKindCases.flatMap((test) => [
-    { ...test, tree: "normal" },
-    { ...test, tree: "filtered" },
-  ]),
-)("carries the $label source through the $tree tree and inserts only after the target kind matches", ({ source, destination, fn, tree }) => {
+it.each(crossKindCases)("carries the $label source through the tree and inserts only after the target kind matches", ({ source, destination, fn }) => {
   prepareEdits(destination);
   const expanded = { has: () => true, toggle: () => {} };
   const schema: SchemaInfo = {
@@ -161,15 +156,7 @@ it.each(
     types: [],
     synonyms: [],
   };
-  const nodes =
-    tree === "normal"
-      ? schemaNodes(connectionPath("c", "unrelated/display/path"), 2, source, schema, 1, expanded)
-      : filteredSchemaNodes(
-          connectionPath("c", "unrelated/display/path"),
-          source,
-          { name: schema.name, relations: [], functions: [{ fn, ranges: [] }], sequences: [], types: [], synonyms: [] },
-          expanded,
-        );
+  const nodes = schemaNodes(connectionPath("c", "unrelated/display/path"), 2, source, schema, 1, expanded);
   const rows = nodes.filter((n) => n.kind === "row" && n.path === `unrelated/display/path/schema/#functions/${fn.name}`);
   expect(rows).toHaveLength(1);
   for (const row of rows) {
@@ -184,7 +171,7 @@ it.each(
   }
 });
 
-it.each(["normal", "filtered"])("keys overloaded routines apart in the %s tree while they share a path", (tree) => {
+it("keys overloaded routines apart while they share a path", () => {
   const expanded = { has: () => true, toggle: () => {} };
   const overloads = [pgFunction, { ...pgFunction, oid: 13, args: "integer" }];
   const schema: SchemaInfo = {
@@ -198,15 +185,7 @@ it.each(["normal", "filtered"])("keys overloaded routines apart in the %s tree w
     types: [],
     synonyms: [],
   };
-  const nodes =
-    tree === "normal"
-      ? schemaNodes(connectionPath("c", "conn"), 2, postgres, schema, 1, expanded)
-      : filteredSchemaNodes(
-          connectionPath("c", "conn"),
-          postgres,
-          { name: schema.name, relations: [], functions: overloads.map((fn) => ({ fn, ranges: [] })), sequences: [], types: [], synonyms: [] },
-          expanded,
-        );
+  const nodes = schemaNodes(connectionPath("c", "conn"), 2, postgres, schema, 1, expanded);
   const routines = nodes.filter((n) => n.kind === "row" && n.path === `conn/schema/#functions/${pgFunction.name}`);
   expect(routines).toHaveLength(2);
   expect(new Set(nodes.map((n) => n.key)).size).toBe(nodes.length);

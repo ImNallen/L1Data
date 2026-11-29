@@ -49,7 +49,6 @@ it("opens globally from the editor with a hidden sidebar, retains its query on r
   openSqlTab({ title: "draft.sql", text: "select 1" });
   const current = openSqlTab({ title: "other.sql" });
   useWorkspace.getState().setLayout({ sidebar: false });
-  useWorkspace.getState().setTreeQuery("orders");
   render(<AppLayout />);
   await waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe("SQL editor"));
   const editor = document.activeElement;
@@ -66,7 +65,6 @@ it("opens globally from the editor with a hidden sidebar, retains its query on r
   await user.keyboard("{Escape}");
   await waitFor(() => expect(document.activeElement).toBe(editor));
   expect(useWorkspace.getState().layout.sidebar).toBe(false);
-  expect(useWorkspace.getState().treeQuery).toBe("orders");
   await user.keyboard("{Control>}p{/Control}");
   await user.tab();
   expect(document.activeElement).toBe(screen.getByTestId("navigation-close"));

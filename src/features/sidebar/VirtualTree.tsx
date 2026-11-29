@@ -3,7 +3,6 @@ import { ChevronRightIcon } from "lucide-react";
 import {
   memo,
   useCallback,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -15,11 +14,15 @@ import {
   type RefObject,
 } from "react";
 import { ContextMenuArea, cx } from "../../ui/primitives";
-import { FOCUS_FIRST_ROW, focusRow } from "./treeFocus";
+import { focusRow } from "./treeFocus";
 import { treeKey, typeAhead, type TreeItem } from "./treeKeys";
 import { useIsPickerOpen, type PickerTarget } from "./VisibilityPopover";
 
 export const INDENT = 12;
+export const CHEVRON_W = 14;
+
+/** The x of a guide line through the middle of the chevron of a row padded `indent`. */
+export const guideUnder = (indent: number) => indent + CHEVRON_W / 2;
 
 /** A connection whose rows share one shaded block while tinting is on. Every row of the connection holds the same object. */
 export type TintGroup = { id: string; name: string; hex: string };
@@ -33,7 +36,13 @@ export type RowView = {
   title?: string;
 };
 
-type NodeBase = { key: string; depth: number; tint: TintGroup | null };
+type NodeBase = {
+  key: string;
+  depth: number;
+  tint: TintGroup | null;
+  /** A vertical line this many pixels from the node's left edge that ties it to a row above, such as a database to its connection. */
+  guide?: number;
+};
 
 /** A tree row. Its `key` is its identity, and `path`, when set, names it in `tree-node-<path>` in place of the key. */
 export type RowNode = NodeBase & {
@@ -56,8 +65,6 @@ export type RowNode = NodeBase & {
   strong?: boolean;
   /** Space above the row that sets it apart from the rows before it, such as the start of the next connection. */
   gapBefore?: boolean;
-  /** A vertical line at the row's left edge that ties it to the row above, such as a database to its connection. */
-  guide?: boolean;
   /** The picker the row's pill opens. The row shades while it is open, and stays rendered so the picker keeps its anchor. */
   picker?: PickerTarget;
   /** Built only for the rows on screen. `active` is true while the row's picker is open. */
@@ -127,6 +134,10 @@ const rowToggle = (node: RowNode) => (node.expandable ? (node.onToggle ?? node.o
 
 type RowProps = { node: RowNode; setSize: number; posInSet: number; tabStop: boolean; menuOpen: boolean };
 
+function Guide({ x }: { x: number }) {
+  return <span aria-hidden data-testid="tree-guide" className="absolute inset-y-0 w-px bg-border" style={{ left: x }} />;
+}
+
 function RowBody({ node, setSize, posInSet, tabStop, menuOpen, active }: RowProps & { active: boolean }) {
   const { icon, label, trailing, second, title } = node.view(active);
   const twoLines = second !== undefined;
@@ -171,7 +182,7 @@ function RowBody({ node, setSize, posInSet, tabStop, menuOpen, active }: RowProp
           />
         )}
       </span>
-      {node.guide && <span aria-hidden className="absolute inset-y-0 left-[13px] w-px bg-border" />}
+      {node.guide !== undefined && <Guide x={node.guide} />}
       {icon && <span className={cx("grid w-[18px] shrink-0 place-items-center", twoLines && "h-5")}>{icon}</span>}
       {twoLines ? (
         <span className="min-w-0 flex-1">
@@ -225,7 +236,10 @@ const Line = memo(function Line({ node, index, top, inTint, gapAfter, measure, o
       style={{ transform: `translateY(${top}px)` }}
     >
       {node.kind === "note" ? (
-        node.render()
+        <>
+          {node.guide !== undefined && <Guide x={node.guide} />}
+          {node.render()}
+        </>
       ) : node.picker ? (
         <PickerRow {...row} node={node} picker={node.picker} onPin={onPin} />
       ) : (
@@ -303,15 +317,6 @@ export function VirtualTree({ nodes, scrollRef }: { nodes: readonly TreeNode[]; 
     pendingFocus.current = null;
     focusRow(row);
   });
-
-  useEffect(() => {
-    const el = scrollRef.current;
-    const first = shape.rows[0];
-    if (!el || first === undefined) return;
-    const onFocusFirst = () => focusNode(first);
-    el.addEventListener(FOCUS_FIRST_ROW, onFocusFirst);
-    return () => el.removeEventListener(FOCUS_FIRST_ROW, onFocusFirst);
-  }, [scrollRef, shape, focusNode]);
 
   const onPin = useCallback((key: string, on: boolean) => setPinned((p) => (on ? key : p === key ? null : p)), []);
 

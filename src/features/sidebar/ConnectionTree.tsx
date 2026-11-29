@@ -39,10 +39,7 @@ import {
   type RelationDetail,
   type SchemaInfo,
   type ScriptTarget,
-  type SequenceInfo,
-  type SynonymInfo,
   type TypeCategory,
-  type TypeInfo,
   type TypeKind,
 } from "../../ipc/bindings";
 import { isViewKind, useCatalog, viewFor, type CatalogView } from "../../state/catalog";
@@ -53,8 +50,7 @@ import { instanceOf, useLive } from "../../state/live";
 import { detailKey, useRelationDetail, type DetailEntry } from "../../state/relationDetail";
 import { connectionTone, notebookActivity, type Tone } from "../../state/status";
 import { activeTab, tabTarget, useWorkspace, type RelationRef } from "../../state/workspace";
-import { ContextMenuItem, ContextMenuSeparator, ContextSubmenu, Highlight, Spinner, StatusDot, cx } from "../../ui/primitives";
-import { matchRanges, parseQuery, type TextRange } from "../../ui/textMatch";
+import { ContextMenuItem, ContextMenuSeparator, ContextSubmenu, Spinner, StatusDot, cx } from "../../ui/primitives";
 import { connect, confirmDelete, disconnect, refreshCatalog, refreshConnection } from "../connections/connectionActions";
 import { ConnectionColorDot, EnvironmentBadge, EnvironmentIcon, connectionColor } from "../connections/connectionColors";
 import { insertIntoActive, openMapTab, openSqlTab, openTableTab } from "../editor/runActions";
@@ -63,9 +59,8 @@ import { tableKey } from "../schemaMap/model";
 import { focusTable } from "../schemaMap/views";
 import { columnType, defaultText, indexText, keyText, triggerText, type RowText } from "./detailText";
 import { databaseCount, schemaCount } from "./pickers";
-import type { FilteredRelation, FilteredSchema, TreeFilter } from "./treeFilter";
 import { PickerPill, type PickerTarget } from "./VisibilityPopover";
-import { INDENT, VirtualTree, type RowNode, type TintGroup, type TreeNode } from "./VirtualTree";
+import { CHEVRON_W, guideUnder, INDENT, VirtualTree, type RowNode, type TintGroup, type TreeNode } from "./VirtualTree";
 import type { ShownCount } from "./pickers";
 
 type Expanded = { has(key: string): boolean; toggle(key: string, open?: boolean): void };
@@ -83,12 +78,10 @@ type Build = {
   details: { db: DatabaseRef; version: number; oid: number }[];
   idle: DatabaseRef[];
   browse: { selected: DatabaseRef | null; select(db: DatabaseRef): void } | null;
-  /** How many objects a schema holds in the shown category, for a filtered schema's "6 of 17". */
-  total: ((db: DatabaseRef, schema: string) => number | null) | null;
 };
 
 function build(expanded: Expanded, selected: RelationRef | null = null, entries: Record<string, DetailEntry> = {}): Build {
-  return { out: [], expanded, tint: null, selected, entries, details: [], idle: [], browse: null, total: null };
+  return { out: [], expanded, tint: null, selected, entries, details: [], idle: [], browse: null };
 }
 
 /**
@@ -216,7 +209,7 @@ function DetailName({
   detail,
   nameClass = "font-mono text-ui-12",
 }: {
-  name: ReactNode;
+  name: string;
   title: string;
   marks?: ReactNode;
   detail?: string;
@@ -237,7 +230,7 @@ function DetailName({
   );
 }
 
-function columnRow(b: Build, path: TreePath, depth: number, column: ColumnInfo, ranges?: readonly TextRange[]) {
+function columnRow(b: Build, path: TreePath, depth: number, column: ColumnInfo) {
   row(b, child(path, column.name), {
     depth,
     name: column.name,
@@ -247,7 +240,7 @@ function columnRow(b: Build, path: TreePath, depth: number, column: ColumnInfo, 
       icon: glyph(COLUMN_GLYPHS[column.category] ?? CircleSmallIcon),
       label: (
         <DetailName
-          name={<Highlight text={column.name} ranges={ranges} />}
+          name={column.name}
           title={column.name}
           marks={
             <>
@@ -420,21 +413,17 @@ const relationActions = (db: DatabaseRef, schema: string, rel: Relation) => ({
   menu: () => <RelationMenu db={db} schema={schema} rel={rel} />,
 });
 
-function RelationName({ name, ranges }: { name: string; ranges?: readonly TextRange[] | null }) {
-  if (name.length <= 12) return <Highlight text={name} ranges={ranges} />;
+function RelationName({ name }: { name: string }) {
+  if (name.length <= 12) return name;
   const split = Math.max(name.length - 12, Math.floor(name.length / 2));
-  const before = ranges?.filter((r) => r.start < split).map((r) => ({ start: r.start, end: Math.min(r.end, split) }));
-  const after = ranges?.filter((r) => r.end > split).map((r) => ({ start: Math.max(0, r.start - split), end: r.end - split }));
   return (
     <span className="flex min-w-0">
       <span className="sr-only">{name}</span>
       <span aria-hidden className="min-w-0 truncate">
-        <Highlight text={name.slice(0, split)} ranges={before} />
+        {name.slice(0, split)}
       </span>
       <span aria-hidden dir="rtl" className="max-w-1/2 shrink-0 overflow-hidden text-left whitespace-nowrap">
-        <bdi>
-          <Highlight text={name.slice(split)} ranges={after} />
-        </bdi>
+        <bdi>{name.slice(split)}</bdi>
       </span>
     </span>
   );
@@ -493,7 +482,7 @@ export function insertRoutine(db: DatabaseRef, fn: FunctionInfo): void {
   insertIntoActive(fn.insertText);
 }
 
-function functionRow(b: Build, path: TreePath, depth: number, db: DatabaseRef, fn: FunctionInfo, ranges?: readonly TextRange[]) {
+function functionRow(b: Build, path: TreePath, depth: number, db: DatabaseRef, fn: FunctionInfo) {
   const named = child(path, fn.name);
   // Overloaded routines share a path, so their keys add the OID to stay unique while the test ID keeps the path.
   const at = { ...named, key: `${named.key}#${fn.oid}` };
@@ -506,9 +495,7 @@ function functionRow(b: Build, path: TreePath, depth: number, db: DatabaseRef, f
     onDoubleClick: () => insertRoutine(db, fn),
     view: () => ({
       icon: glyph(SquareFunctionIcon),
-      label: (
-        <DetailName name={<Highlight text={fn.name} ranges={ranges} />} title={`${fn.name}(${fn.args}) → ${fn.returns}`} detail={fn.returns} nameClass="" />
-      ),
+      label: <DetailName name={fn.name} title={`${fn.name}(${fn.args}) → ${fn.returns}`} detail={fn.returns} nameClass="" />,
     }),
   });
 }
@@ -532,13 +519,12 @@ function typeDetail(kind: TypeKind): string | undefined {
   }
 }
 
-type ObjectRow = { oid: number; name: string; detail?: string; ranges?: readonly TextRange[]; target: ScriptTarget };
+type ObjectRow = { oid: number; name: string; detail?: string; target: ScriptTarget };
 
 function objectGroup(b: Build, path: TreePath, depth: number, db: DatabaseRef, label: string, icon: LucideIcon, rows: ObjectRow[]) {
   if (rows.length === 0) return;
   group(b, path, depth, label, rows.length, glyph(icon), () => {
     for (const r of rows) {
-      const title = <Highlight text={r.name} ranges={r.ranges} />;
       row(b, child(path, r.name), {
         depth: depth + 1,
         name: r.name,
@@ -547,51 +533,11 @@ function objectGroup(b: Build, path: TreePath, depth: number, db: DatabaseRef, l
         menu: () => <ScriptMenuItem db={db} target={r.target} label="Script as CREATE" />,
         view: () => ({
           icon: glyph(icon),
-          label: r.detail ? <DetailName name={title} title={`${r.name} ${r.detail}`} detail={r.detail} nameClass="" /> : title,
+          label: r.detail ? <DetailName name={r.name} title={`${r.name} ${r.detail}`} detail={r.detail} nameClass="" /> : r.name,
         }),
       });
     }
   });
-}
-
-type Ranged = { ranges?: readonly TextRange[] };
-
-function schemaObjectGroups(
-  b: Build,
-  me: TreePath,
-  depth: number,
-  db: DatabaseRef,
-  sequences: (Ranged & { seq: SequenceInfo })[],
-  types: (Ranged & { type: TypeInfo })[],
-  synonyms: (Ranged & { syn: SynonymInfo })[],
-) {
-  objectGroup(
-    b,
-    part(me, "#sequences"),
-    depth,
-    db,
-    "Sequences",
-    HashIcon,
-    sequences.map(({ seq, ranges }) => ({ oid: seq.oid, name: seq.name, detail: seq.typeName, ranges, target: { kind: "Sequence", oid: seq.oid } })),
-  );
-  objectGroup(
-    b,
-    part(me, "#types"),
-    depth,
-    db,
-    "Types",
-    TypeIcon,
-    types.map(({ type, ranges }) => ({ oid: type.oid, name: type.name, detail: typeDetail(type.kind), ranges, target: { kind: "Type", oid: type.oid } })),
-  );
-  objectGroup(
-    b,
-    part(me, "#synonyms"),
-    depth,
-    db,
-    "Synonyms",
-    LinkIcon,
-    synonyms.map(({ syn, ranges }) => ({ oid: syn.oid, name: syn.name, detail: syn.target, ranges, target: { kind: "Synonym", oid: syn.oid } })),
-  );
 }
 
 function schemaRows(b: Build, path: TreePath, depth: number, db: DatabaseRef, schema: SchemaInfo, version: number) {
@@ -618,18 +564,36 @@ function schemaRows(b: Build, path: TreePath, depth: number, db: DatabaseRef, sc
       schema.functions.forEach((fn) => functionRow(b, functions, depth + 2, db, fn)),
     );
   }
-  schemaObjectGroups(
+  objectGroup(
     b,
-    me,
+    part(me, "#sequences"),
     depth + 1,
     db,
-    schema.sequences.map((seq) => ({ seq })),
-    schema.types.map((type) => ({ type })),
-    schema.synonyms.map((syn) => ({ syn })),
+    "Sequences",
+    HashIcon,
+    schema.sequences.map((seq) => ({ oid: seq.oid, name: seq.name, detail: seq.typeName, target: { kind: "Sequence", oid: seq.oid } })),
+  );
+  objectGroup(
+    b,
+    part(me, "#types"),
+    depth + 1,
+    db,
+    "Types",
+    TypeIcon,
+    schema.types.map((type) => ({ oid: type.oid, name: type.name, detail: typeDetail(type.kind), target: { kind: "Type", oid: type.oid } })),
+  );
+  objectGroup(
+    b,
+    part(me, "#synonyms"),
+    depth + 1,
+    db,
+    "Synonyms",
+    LinkIcon,
+    schema.synonyms.map((syn) => ({ oid: syn.oid, name: syn.name, detail: syn.target, target: { kind: "Synonym", oid: syn.oid } })),
   );
 }
 
-/** One schema's rows in the unfiltered tree. */
+/** One schema's rows. */
 export function schemaNodes(path: TreePath, depth: number, db: DatabaseRef, schema: SchemaInfo, version: number, expanded: Expanded): TreeNode[] {
   const b = build(expanded);
   schemaRows(b, path, depth, db, schema, version);
@@ -680,6 +644,8 @@ function NotebookMarker({ db, testId }: { db: DatabaseRef; testId: string }) {
   );
 }
 
+const CONNECTION_INDENT = 6;
+
 /** A catalog that is loading or failed, as the live regions outside the tree say it. */
 type CatalogNews = { loading: string[]; failed: string[] };
 
@@ -699,7 +665,7 @@ function databaseRows(b: Build, news: CatalogNews, path: TreePath, db: DatabaseR
     open,
     picker: target,
     // Browsing, a database sits under its connection's icon, tied to it by a guide line, rather than a full level in.
-    ...(b.browse && { height: 28, indent: 26, guide: true }),
+    ...(b.browse && { height: 28, indent: 26, guide: guideUnder(CONNECTION_INDENT) }),
     onClick: () => (b.browse ? b.browse.select(db) : b.expanded.toggle(me.key)),
     menu: () => <CellMenu db={db} />,
     view: (active) => ({
@@ -986,7 +952,7 @@ function connectionRows(b: Build, news: CatalogNews, config: ConnectionConfig, s
     expandable: true,
     open: open && connected,
     strong: true,
-    ...(b.browse && { height: 30, indent: 6, gapBefore: b.out.length > 0 }),
+    ...(b.browse && { height: 30, indent: CONNECTION_INDENT, gapBefore: b.out.length > 0 }),
     picker: target,
     onClick: () => {
       if (connected || state?.status.kind === "Connecting") b.expanded.toggle(path.key);
@@ -1020,119 +986,15 @@ function connectionRows(b: Build, news: CatalogNews, config: ConnectionConfig, s
   for (const d of shown) databaseRows(b, news, path, { connectionId: config.id, database: d.name }, d, views);
 }
 
-/** A container row while filtering: it opens and closes and matches nothing itself. */
-function foldRow(b: Build, path: TreePath, depth: number, name: string, icon: ReactNode, label: ReactNode = name, strong = false) {
-  row(b, path, {
-    depth,
-    name,
-    expandable: true,
-    open: b.expanded.has(path.key),
-    strong,
-    onClick: () => b.expanded.toggle(path.key),
-    view: () => ({ icon, label }),
-  });
-}
+const SCHEMA_INDENT = 6;
 
-function filteredRelationRows(b: Build, path: TreePath, db: DatabaseRef, schema: string, { rel, ranges, columns }: FilteredRelation) {
-  const me = child(path, rel.name);
-  const expandable = columns.length > 0;
-  const open = expandable && b.expanded.has(me.key);
-  row(b, me, {
-    depth: 3,
-    name: rel.name,
-    expandable,
-    keepChevronSpace: true,
-    quietChevron: true,
-    open,
-    selected: isSelected(b.selected, db, schema, rel),
-    ...relationActions(db, schema, rel),
-    onToggle: expandable ? () => b.expanded.toggle(me.key) : undefined,
-    view: () => {
-      const selected = isSelected(b.selected, db, schema, rel);
-      return {
-        icon: relationIcon(rel, selected),
-        label: (
-          <span className={cx("block min-w-0", selected && "font-medium")}>
-            <RelationName name={rel.name} ranges={ranges} />
-          </span>
-        ),
-        trailing: <RelationTrailing db={db} schema={schema} rel={rel} />,
-      };
-    },
-  });
-  if (open) for (const c of columns) columnRow(b, part(me, "#columns"), 4, c.column, c.ranges);
+/** The object list hangs off its schema headings. A schema's objects step in past a guide line through its chevron, and deeper rows step in from there. */
+function objectIndent(n: TreeNode, underSchema: boolean): TreeNode {
+  const guided = underSchema && n.depth > 0;
+  const placed = guided ? { ...n, guide: guideUnder(SCHEMA_INDENT) } : n;
+  if (placed.kind === "note") return placed;
+  return { ...placed, indent: SCHEMA_INDENT + (guided ? CHEVRON_W : 0) + Math.max(0, n.depth - 1) * INDENT };
 }
-
-function filteredSchemaRows(b: Build, path: TreePath, db: DatabaseRef, match: FilteredSchema) {
-  const me = child(path, match.name);
-  const functions = part(me, "#functions");
-  const total = b.total?.(db, match.name) ?? null;
-  const kept = match.relations.length;
-  row(b, me, {
-    depth: 2,
-    name: match.name,
-    expandable: true,
-    open: b.expanded.has(me.key),
-    strong: true,
-    height: 28,
-    onClick: () => b.expanded.toggle(me.key),
-    view: () => ({ label: <SchemaName name={match.name} />, trailing: kept > 0 && <Count>{total === null ? kept : `${kept} of ${total}`}</Count> }),
-  });
-  if (!b.expanded.has(me.key)) return;
-  for (const r of match.relations) filteredRelationRows(b, me, db, match.name, r);
-  if (match.functions.length > 0) foldRow(b, functions, 3, "Functions", <BracesIcon size={14} className="text-muted" />);
-  if (b.expanded.has(functions.key)) for (const f of match.functions) functionRow(b, functions, 4, db, f.fn, f.ranges);
-  schemaObjectGroups(b, me, 3, db, match.sequences, match.types, match.synonyms);
-}
-
-/** One schema's rows in the tree narrowed to a search. */
-export function filteredSchemaNodes(path: TreePath, db: DatabaseRef, match: FilteredSchema, expanded: Expanded): TreeNode[] {
-  const b = build(expanded);
-  filteredSchemaRows(b, path, db, match);
-  return b.out;
-}
-
-/** The tree narrowed to a search, every node open until its chevron closes it. */
-function filteredTree(b: Build, filter: TreeFilter, tinting: boolean) {
-  for (const { config, databases } of filter.connections) {
-    b.tint = tintOf(config, tinting);
-    const root = connectionPath(config.id, config.name);
-    foldRow(
-      b,
-      root,
-      0,
-      config.name,
-      <EnvironmentIcon environment={config.environment} size={15} testId={`env-icon-${config.name}`} />,
-      <span className="font-medium">{config.name}</span>,
-    );
-    if (!b.expanded.has(root.key)) continue;
-    for (const { db, schemas, extensions } of databases) {
-      const path = child(root, db.database);
-      foldRow(b, path, 1, db.database, <DatabaseIcon size={15} className="text-muted" />);
-      if (!b.expanded.has(path.key)) continue;
-      for (const s of schemas) filteredSchemaRows(b, path, db, s);
-      objectGroup(
-        b,
-        part(path, "#extensions"),
-        2,
-        db,
-        "Extensions",
-        ZapIcon,
-        extensions.map(({ ext, ranges }) => ({ oid: ext.oid, name: ext.name, detail: ext.version, ranges, target: { kind: "Extension", oid: ext.oid } })),
-      );
-    }
-  }
-}
-
-/** How many of a schema's relations the category shows, or everything for All. */
-function inCategory(schema: SchemaInfo | undefined, category: "tables" | "views" | "all"): number | null {
-  if (!schema) return null;
-  if (category === "all") return schema.relations.length + schema.functions.length + schema.sequences.length + schema.types.length + schema.synonyms.length;
-  return schema.relations.filter((r) => isViewKind(r.kind) === (category === "views")).length;
-}
-
-/** The object list hangs off its schema headings: a table's icon lines up with its schema's name, and deeper rows step in from there. */
-const objectIndent = (nodes: TreeNode[]): TreeNode[] => nodes.map((n) => (n.kind === "row" ? { ...n, indent: 6 + Math.max(0, n.depth - 1) * INDENT } : n));
 
 const SKELETON = [148, 112, 176, 96, 132, 160, 104];
 
@@ -1147,14 +1009,6 @@ function ObjectsLoading() {
         </div>
       ))}
     </div>
-  );
-}
-
-function TreeNote({ children }: { children: ReactNode }) {
-  return (
-    <p data-testid="tree-search-empty" className="px-4 pt-3.5 pb-1.5 text-ui-12.5 text-muted">
-      {children}
-    </p>
   );
 }
 
@@ -1173,88 +1027,20 @@ function useOpenSet(): [ReadonlySet<string>, (path: string, force?: boolean) => 
   return [open, toggle];
 }
 
-/** The search's closed rows, which start over with each new query: every searched node starts open. */
-function useCollapsedSet(query: string): Expanded {
-  const [state, setState] = useState<{ query: string; closed: ReadonlySet<string> }>({ query, closed: new Set() });
-  const closed = state.query === query ? state.closed : null;
-  const toggle = useCallback(
-    (p: string, open?: boolean) =>
-      setState((prev) => {
-        const next = new Set(prev.query === query ? prev.closed : []);
-        if (open ?? next.has(p)) next.delete(p);
-        else next.add(p);
-        return { query, closed: next };
-      }),
-    [query],
-  );
-  return useMemo(() => ({ has: (p) => !closed?.has(p), toggle }), [closed, toggle]);
-}
-
-const NO_NEWS: CatalogNews = { loading: [], failed: [] };
-
-/** `filter` is set while the sidebar search holds a query, and the tree then shows only its matches. */
-type TreeScope =
-  | { kind: "databases"; selected: DatabaseRef | null; select(db: DatabaseRef): void }
-  | { kind: "objects"; db: DatabaseRef; category: "tables" | "views" | "all" };
-export function ConnectionTree({
-  filter,
-  query,
-  ref,
-  scope,
-}: {
-  filter: TreeFilter | null;
-  query: string;
-  ref: RefObject<HTMLDivElement | null>;
-  scope?: TreeScope;
-}) {
+type TreeScope = { kind: "databases"; selected: DatabaseRef | null; select(db: DatabaseRef): void } | { kind: "objects"; db: DatabaseRef };
+export function ConnectionTree({ ref, scope }: { ref: RefObject<HTMLDivElement | null>; scope?: TreeScope }) {
   const configs = useWorkspace((s) => s.configs);
   const selected = useWorkspace((s) => s.selected);
   const tinting = useWorkspace((s) => s.settings.tintConnections);
   const connections = useLive((s) => s.connections);
   const views = useCatalog((s) => s.views);
   const entries = useRelationDetail((s) => s.entries);
-  // Held here, not in the rows, so a search that swaps the rows out does not reopen what the user closed.
   const [open, toggle] = useOpenSet();
   const expanded = useMemo<Expanded>(() => ({ has: (p) => open.has(p), toggle }), [open, toggle]);
   const [revealed] = useState<Revealed>(() => new Map());
-  const searched = useCollapsedSet(query);
   const list = useMemo(() => Object.values(configs).sort((a, b) => a.name.localeCompare(b.name)), [configs]);
 
   const tree = useMemo(() => {
-    if (filter && scope?.kind === "databases") {
-      const b = build(searched, selected);
-      b.browse = scope;
-      const tokens = parseQuery(query);
-      for (const config of list) {
-        const all = matchRanges(tokens, config.name) !== null;
-        const databases = instanceOf(connections[config.id])?.databases.filter((d) => d.shown && matchRanges(tokens, d.name) !== null) ?? [];
-        if (!all && databases.length === 0) continue;
-        const start = b.out.length;
-        connectionRows(b, { loading: [], failed: [] }, config, connections[config.id], views);
-        if (!all) {
-          const allowed = new Set(databases.map((d) => child(connectionPath(config.id, config.name), d.name).key));
-          b.out = [...b.out.slice(0, start), ...b.out.slice(start).filter((n) => n.depth === 0 || allowed.has(n.key))];
-        }
-      }
-      return { b, news: NO_NEWS };
-    }
-    if (filter) {
-      const b = build(searched, selected);
-      if (scope?.kind === "objects")
-        b.total = (db, name) =>
-          inCategory(
-            viewFor(views, db)?.catalog.schemas.find((s) => s.name === name),
-            scope.category,
-          );
-      filteredTree(b, filter, tinting);
-      if (scope?.kind === "objects") {
-        const prefix = `${databasePath(configs, scope.db).key}/`;
-        b.out = objectIndent(b.out.filter((n) => n.key.startsWith(prefix)).map((n) => ({ ...n, depth: Math.max(0, n.depth - 2) })));
-        if (b.out.length > 0)
-          note(b, "objects-hint", 0, 36, () => <p className="px-3 pt-2.5 text-ui-11 text-dim">Enter opens the first match. Esc clears the filter.</p>);
-      }
-      return { b, news: NO_NEWS };
-    }
     const b = build(expanded, selected, entries);
     const news: CatalogNews = { loading: [], failed: [] };
     if (scope?.kind === "objects") {
@@ -1267,23 +1053,11 @@ export function ConnectionTree({
           note(b, "objects-status", 0, 40, () => <p className="px-3 py-3 text-ui-12 text-dim">{failed ?? "Connect to load database objects."}</p>);
         else note(b, "objects-status", 0, 34 + SKELETON.length * 26, () => <ObjectsLoading />);
       }
-      if (view)
-        for (const schema of view.catalog.schemas.filter((s) => !state || state.shownSchemas.includes(s.name))) {
-          const shown =
-            scope.category === "all"
-              ? schema
-              : {
-                  ...schema,
-                  tableCount: schema.relations.filter((r) => isViewKind(r.kind) === (scope.category === "views")).length,
-                  relations: schema.relations.filter((r) => isViewKind(r.kind) === (scope.category === "views")),
-                  functions: [],
-                  sequences: [],
-                  synonyms: [],
-                  types: [],
-                };
-          schemaRows(b, databasePath(configs, scope.db), 0, scope.db, shown, view.catalog.version);
-        }
-      if (view && scope.category === "all")
+      let schemaEnd = 0;
+      if (view) {
+        for (const schema of view.catalog.schemas.filter((s) => !state || state.shownSchemas.includes(s.name)))
+          schemaRows(b, databasePath(configs, scope.db), 0, scope.db, schema, view.catalog.version);
+        schemaEnd = b.out.length;
         objectGroup(
           b,
           part(databasePath(configs, scope.db), "#extensions"),
@@ -1293,7 +1067,8 @@ export function ConnectionTree({
           ZapIcon,
           view.catalog.extensions.map((ext) => ({ oid: ext.oid, name: ext.name, detail: ext.version, target: { kind: "Extension", oid: ext.oid } })),
         );
-      b.out = objectIndent(b.out);
+      }
+      b.out = b.out.map((n, i) => objectIndent(n, i < schemaEnd));
       return { b, news };
     }
     if (scope?.kind === "databases") b.browse = scope;
@@ -1302,7 +1077,7 @@ export function ConnectionTree({
       connectionRows(b, news, config, connections[config.id], views);
     }
     return { b, news };
-  }, [filter, searched, expanded, selected, entries, tinting, list, connections, views, scope, configs, query]);
+  }, [expanded, selected, entries, tinting, list, connections, views, scope, configs]);
 
   const objectsDb = scope?.kind === "objects" ? scope.db : null;
   const objectDefault = viewFor(views, objectsDb)?.catalog.defaultSchema;
@@ -1313,7 +1088,6 @@ export function ConnectionTree({
 
   // The first connect opens the connection and its home database, then that database's default schema once its catalog says which.
   useEffect(() => {
-    if (filter) return;
     for (const config of list) {
       const home = instanceOf(connections[config.id])?.home;
       if (!home) continue;
@@ -1329,7 +1103,7 @@ export function ConnectionTree({
         if (homeDefault) toggle(child(child(path, home), homeDefault).key, true);
       }
     }
-  }, [filter, list, connections, views, toggle, revealed]);
+  }, [list, connections, views, toggle, revealed]);
 
   // Each fetch starts when its row opens, or when the catalog version moves under an open relation, and not again until then.
   const requested = useRef(new Set<string>());
@@ -1360,13 +1134,7 @@ export function ConnectionTree({
         aria-label={scope?.kind === "objects" ? "Database objects" : "Connections"}
         className="min-h-0 flex-1 overflow-y-auto"
       >
-        {filter && filter.searched === 0 && scope?.kind !== "databases" ? (
-          <TreeNote>Connect to a database to search its catalog.</TreeNote>
-        ) : filter && tree.b.out.length === 0 ? (
-          <TreeNote>No matches for “{query.trim()}”.</TreeNote>
-        ) : (
-          <VirtualTree key={filter ? `search:${query}` : "tree"} nodes={tree.b.out} scrollRef={ref} />
-        )}
+        <VirtualTree nodes={tree.b.out} scrollRef={ref} />
       </div>
       {/* The loading and failure notes are rows that scroll in and out of the DOM, so the announcements live here, outside the tree. */}
       <div role="status" className="sr-only">

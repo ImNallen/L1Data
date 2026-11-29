@@ -174,21 +174,20 @@ it("opens the overlay a command names", () => {
 });
 
 const searchState = () => {
-  const { screen, overlay, layout, treeQuery } = useWorkspace.getState();
-  return { screen, overlay, sidebar: layout.sidebar, treeQuery };
+  const { screen, overlay, layout } = useWorkspace.getState();
+  return { screen, overlay, sidebar: layout.sidebar };
 };
 
-it("opens quick navigation on ⌘P, replacing the current overlay and preserving the tree filter", () => {
+it("opens quick navigation on ⌘P, replacing the current overlay", () => {
   useWorkspace.getState().open({ kind: "queries", tab: "history" });
-  useWorkspace.getState().setTreeQuery("orders");
   press("p")?.run();
-  expect(searchState()).toEqual({ screen: { kind: "workspace" }, overlay: { kind: "navigation" }, sidebar: true, treeQuery: "orders" });
+  expect(searchState()).toEqual({ screen: { kind: "workspace" }, overlay: { kind: "navigation" }, sidebar: true });
 });
 
 it("keeps a hidden sidebar hidden on ⌘P", () => {
   useWorkspace.getState().setLayout({ sidebar: false });
   press("p")?.run();
-  expect(searchState()).toEqual({ screen: { kind: "workspace" }, overlay: { kind: "navigation" }, sidebar: false, treeQuery: "" });
+  expect(searchState()).toEqual({ screen: { kind: "workspace" }, overlay: { kind: "navigation" }, sidebar: false });
 });
 
 it("opens quick navigation above Settings and preserves its filter", () => {
@@ -200,7 +199,6 @@ it("opens quick navigation above Settings and preserves its filter", () => {
     screen: { kind: "settings", section: "general", query: "row" },
     overlay: { kind: "navigation" },
     sidebar: false,
-    treeQuery: "",
   });
 });
 
@@ -224,13 +222,12 @@ it("closes settings, not the active tab, on the close-tab shortcut", () => {
   expect([useWorkspace.getState().screen, allCells(useWorkspace.getState())]).toEqual([{ kind: "workspace" }, ["t1"]]);
 });
 
-it.each(["w", ",", "t"])("drops the settings search when ⌘%s leaves settings, and keeps the tree search", (key) => {
-  useWorkspace.getState().setTreeQuery("order");
+it.each(["w", ",", "t"])("drops the settings search when ⌘%s leaves settings", (key) => {
   useWorkspace.getState().openSettings("general");
   useWorkspace.getState().setSettingsQuery("row");
   press(key)?.run();
   press(",")?.run();
-  expect([useWorkspace.getState().screen, useWorkspace.getState().treeQuery]).toEqual([{ kind: "settings", section: "general", query: "" }, "order"]);
+  expect(useWorkspace.getState().screen).toEqual({ kind: "settings", section: "general", query: "" });
 });
 
 it("closes an open overlay when ⌘, opens settings", () => {
@@ -248,7 +245,7 @@ it("opens a section with a blank search when its nav entry is picked from the re
 
 it("keeps a settings search out of the workspace screen", () => {
   useWorkspace.getState().setSettingsQuery("row");
-  expect([useWorkspace.getState().screen, useWorkspace.getState().treeQuery]).toEqual([{ kind: "workspace" }, ""]);
+  expect(useWorkspace.getState().screen).toEqual({ kind: "workspace" });
 });
 
 it("shares the command registry with Cmd and Ctrl Shift+P while keeping plain P unchanged", () => {

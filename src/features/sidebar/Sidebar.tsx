@@ -1,72 +1,17 @@
 import { ChartNoAxesColumnIcon, DatabaseIcon, LibraryBigIcon, PlusIcon, SettingsIcon, type LucideIcon } from "lucide-react";
 import { useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 import type { DatabaseRef } from "../../ipc/bindings";
-import { isViewKind, useCatalog, viewFor } from "../../state/catalog";
+import { useCatalog, viewFor } from "../../state/catalog";
 import { dbKey } from "../../state/dbKey";
 import { instanceOf, useLive } from "../../state/live";
 import { DEFAULT_PANEL_SIZES, shownDb, useWorkspace } from "../../state/workspace";
 import { cx, IconButton } from "../../ui/primitives";
-import { parseQuery } from "../../ui/textMatch";
 import type { HostedWindow } from "../../shell/hostedWindow";
 import { WINDOW_HEADER_HEIGHT, windowLeadingInset } from "../../shell/WindowEdgeActions";
-import { openTableTab } from "../editor/runActions";
 import { UpdateButton } from "../updates/UpdateButton";
-import { countText, schemaCount, type ShownCount } from "./pickers";
+import { schemaCount, type ShownCount } from "./pickers";
 import { PickerHost, PickerPill, useIsPickerOpen, type PickerTarget } from "./VisibilityPopover";
 import { ConnectionTree } from "./ConnectionTree";
-import { SidebarSearch } from "./SidebarSearch";
-import { focusFirstRow } from "./treeFocus";
-import { filterTree, firstRelation, type TreeFilter, type ObjectFilterScope } from "./treeFilter";
-
-function useTreeFilter(query: string, scope?: ObjectFilterScope | null): TreeFilter | null {
-  const configs = useWorkspace((s) => s.configs);
-  const connections = useLive((s) => s.connections);
-  const views = useCatalog((s) => s.views);
-  return useMemo(() => {
-    const tokens = parseQuery(query);
-    return tokens.length > 0 && scope !== null ? filterTree(tokens, configs, connections, views, scope) : null;
-  }, [query, configs, connections, views, scope]);
-}
-
-type Category = "tables" | "views" | "all";
-
-/**
- * Tables, Views, or All. The choice is a lighter thumb set into a darker track, and the thumb slides to the next choice.
- * The reduced-motion setting stops the slide (index.css).
- */
-function CategorySwitch({ value, counts, onChange }: { value: Category; counts: Record<Category, number>; onChange: (c: Category) => void }) {
-  const items: [Category, string][] = [
-    ["tables", "Tables"],
-    ["views", "Views"],
-    ["all", "All"],
-  ];
-  const index = items.findIndex(([c]) => c === value);
-  return (
-    <div className="relative mx-3 grid h-[30px] shrink-0 grid-cols-3 rounded-lg bg-segment-track p-[3px] shadow-[inset_0_1px_2px_rgb(0_0_0/0.06)]">
-      <span
-        aria-hidden
-        data-testid="category-thumb"
-        className="absolute inset-y-[3px] left-[3px] w-[calc((100%-6px)/3)] rounded-md border-[0.5px] border-segment-thumb-border bg-segment-thumb shadow-[0_1px_2px_rgb(0_0_0/0.08)] transition-transform duration-[220ms] ease-out"
-        style={{ transform: `translateX(${index * 100}%)` }}
-      />
-      {items.map(([c, label]) => (
-        <button
-          key={c}
-          type="button"
-          aria-pressed={c === value}
-          onClick={() => onChange(c)}
-          className={cx(
-            "relative flex min-w-0 items-center justify-center gap-1.5 rounded-md text-ui-11.5 transition-colors",
-            c === value ? "font-medium text-fg" : "text-muted hover:text-fg",
-          )}
-        >
-          {label}
-          <span className="text-ui-10.5 font-normal text-dim tabular-nums">{counts[c]}</span>
-        </button>
-      ))}
-    </div>
-  );
-}
 
 const MIN_HALF = 140;
 
@@ -142,18 +87,9 @@ function FirstConnection({ onAdd }: { onAdd: () => void }) {
   );
 }
 
-function SchemaTrigger({ db, count, label, testId }: { db: DatabaseRef; count: ShownCount | null; label?: string; testId: string }) {
+function ChooseSchemas({ db, count }: { db: DatabaseRef; count: ShownCount }) {
   const target: PickerTarget = { kind: "schemas", db };
-  const active = useIsPickerOpen(target);
-  return (
-    <PickerPill
-      target={target}
-      active={active}
-      count={count ?? { shown: 0, total: 0, warn: false }}
-      label={label ?? (count ? `Schemas ${countText(count)}` : "Schemas…")}
-      testId={testId}
-    />
-  );
+  return <PickerPill target={target} active={useIsPickerOpen(target)} count={count} label="Choose schemas" testId="empty-schema-picker" />;
 }
 
 /** Focuses itself before it opens a surface, because WebKit doesn't focus a clicked button, and the surface returns focus to it on close. */
@@ -181,10 +117,6 @@ export function Sidebar({ hosted }: { hosted: HostedWindow | null }) {
   const open = useWorkspace((s) => s.open);
   const openQueries = useWorkspace((s) => s.openQueries);
   const openSettings = useWorkspace((s) => s.openSettings);
-  const query = useWorkspace((s) => s.treeQuery);
-  const setTreeQuery = useWorkspace((s) => s.setTreeQuery);
-  const [objectQuery, setObjectQuery] = useState("");
-  const [category, setCategory] = useState<Category>("tables");
   const split = useWorkspace((s) => s.layout.sidebarSplit);
   const root = useRef<HTMLElement>(null);
   const first = Object.values(configs)[0];
@@ -194,20 +126,9 @@ export function Sidebar({ hosted }: { hosted: HostedWindow | null }) {
   const databaseState = useLive((s) => (db ? instanceOf(s.connections[db.connectionId])?.databases.find((d) => d.name === db.database) : undefined));
   const shownSchemas = databaseState ? schemaCount(databaseState, catalog) : null;
   const databaseScope = useMemo(() => ({ kind: "databases" as const, selected: db, select: showDatabase }), [db, showDatabase]);
-  const objectScope = useMemo(() => db && { kind: "objects" as const, db, category }, [db, category]);
-  const filter = useTreeFilter(query);
-  const objectFilter = useTreeFilter(objectQuery, objectScope);
+  const objectScope = useMemo(() => db && { kind: "objects" as const, db }, [db]);
   const tree = useRef<HTMLDivElement>(null);
   const objects = useRef<HTMLDivElement>(null);
-  const openFirst = () => {
-    const found = objectFilter && firstRelation(objectFilter, parseQuery(objectQuery));
-    if (found) openTableTab(found);
-  };
-  const schemas = catalog?.schemas ?? [];
-  const relations = schemas.flatMap((s) => s.relations);
-  const tables = relations.filter((r) => !isViewKind(r.kind)).length;
-  const others = schemas.reduce((n, s) => n + s.functions.length + s.sequences.length + s.types.length + s.synonyms.length, catalog?.extensions.length ?? 0);
-  const counts = { tables, views: relations.length - tables, all: relations.length + others };
   return (
     <aside ref={root} data-testid="sidebar-root" className="database-sidebar flex h-full flex-col bg-sidebar">
       <section className="flex min-h-0 flex-col" style={{ height: `${split}%` }}>
@@ -221,55 +142,17 @@ export function Sidebar({ hosted }: { hosted: HostedWindow | null }) {
           <SidebarAction testId="open-queries" label="Queries" icon={LibraryBigIcon} onOpen={() => openQueries()} />
           <SidebarAction testId="new-connection" label="New connection" icon={PlusIcon} onOpen={() => open({ kind: "connection", editing: null })} />
         </div>
-        {first ? (
-          <>
-            <SidebarSearch
-              showCount={false}
-              testId="sidebar-search"
-              scope="workspace"
-              placeholder="Find a database…"
-              query={query}
-              count={filter?.count ?? 0}
-              onQueryChange={setTreeQuery}
-              onArrowDown={() => focusFirstRow(tree.current)}
-            />
-            <ConnectionTree ref={tree} filter={filter} query={query} scope={databaseScope} />
-          </>
-        ) : (
-          <FirstConnection onAdd={() => open({ kind: "connection", editing: null })} />
-        )}
+        {first ? <ConnectionTree ref={tree} scope={databaseScope} /> : <FirstConnection onAdd={() => open({ kind: "connection", editing: null })} />}
       </section>
       <SplitHandle container={root} />
       <section className="flex min-h-0 flex-1 flex-col">
-        <div data-picker-anchor className="flex min-h-[42px] shrink-0 items-center gap-2 px-[18px]">
-          {db && <DatabaseIcon size={14} className="shrink-0 text-keyword" />}
-          <div className="min-w-0 flex-1">
-            <h2 className="truncate text-ui-13 font-semibold">{db?.database ?? "Database objects"}</h2>
-            {db && <div className="truncate text-ui-11 text-dim">{configs[db.connectionId]?.name}</div>}
-          </div>
-          {db && databaseState && <SchemaTrigger key={dbKey(db)} db={db} count={shownSchemas} testId="heading-schema-picker" />}
-        </div>
         {db && shownSchemas?.shown === 0 ? (
           <div className="flex flex-col items-center gap-2 px-4 py-8 text-ui-12 text-dim">
             <p>No schemas shown</p>
-            <SchemaTrigger key={dbKey(db)} db={db} count={shownSchemas} label="Choose schemas" testId="empty-schema-picker" />
+            <ChooseSchemas key={dbKey(db)} db={db} count={shownSchemas} />
           </div>
         ) : objectScope ? (
-          <>
-            <SidebarSearch
-              testId="object-search"
-              scope="workspace"
-              placeholder="Filter tables, views…"
-              query={objectQuery}
-              count={objectFilter?.count ?? 0}
-              onQueryChange={setObjectQuery}
-              onEnter={openFirst}
-              onArrowDown={() => focusFirstRow(objects.current)}
-            />
-            <div className="h-2 shrink-0" />
-            <CategorySwitch value={category} counts={counts} onChange={setCategory} />
-            <ConnectionTree ref={objects} filter={objectFilter} query={objectQuery} scope={objectScope} />
-          </>
+          <ConnectionTree ref={objects} scope={objectScope} />
         ) : (
           <p className="px-6 pt-12 text-center text-ui-11.5 leading-relaxed text-dim">Choose a database to browse its tables, views, and routines.</p>
         )}

@@ -150,26 +150,7 @@ it("inserts a routine's template with Enter, and toggles a row that has no doubl
   expect(textOf("t1")).toContain("apply_coupon()");
 });
 
-it("walks the search results the same way, entered from the search box with Down", async () => {
-  useWorkspace.setState({ treeQuery: "order" });
-  const user = userEvent.setup();
-  render(<ConnectionTreeHarness />);
-  screen.getByTestId("sidebar-search").focus();
-
-  await user.keyboard("{ArrowDown}");
-  expect(focusedPath()).toBe("prod");
-  await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
-  expect(focusedPath()).toBe("prod/shop/public/order_items");
-  await user.keyboard("{ArrowLeft}");
-  expect(screen.queryByTestId("tree-node-prod/shop/public/order_items/#columns/order_id")).toBeNull();
-  await user.keyboard("{ArrowLeft}");
-  expect(focusedPath()).toBe("prod/shop/public");
-  await user.keyboard("{ArrowLeft}");
-  expect(screen.queryByTestId("tree-node-prod/shop/public/orders")).toBeNull();
-  expect(row("prod/shop/public").getAttribute("aria-expanded")).toBe("false");
-});
-
-it("shows environment-colored database icons for connected, disconnected and filtered connections", async () => {
+it("shows environment-colored database icons for connected and disconnected connections", () => {
   useWorkspace.setState({
     configs: {
       p: { ...connectionConfig("p", "prod"), environment: "Production" },
@@ -194,16 +175,6 @@ it("shows environment-colored database icons for connected, disconnected and fil
     expect(icon.closest(".grayscale")).toBeNull();
     expect(connection.queryByText(/^(PG|MS)$/)).toBeNull();
   }
-
-  const user = userEvent.setup();
-  await user.type(screen.getByTestId("sidebar-search"), "orders");
-  const filtered = within(row("prod"));
-  const icon = filtered.getByRole("img", { name: "Production" });
-  expect(icon.title).toBe("Production");
-  expect(icon.classList.contains("text-danger")).toBe(true);
-  expect(icon.querySelector("svg.lucide-database")).not.toBeNull();
-  expect(filtered.getAllByRole("img")).toHaveLength(1);
-  expect(filtered.queryByText(/^(PG|MS)$/)).toBeNull();
 });
 
 it("offers the connection dialog as the first step when no connections are saved", async () => {

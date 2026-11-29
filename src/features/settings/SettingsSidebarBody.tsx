@@ -19,7 +19,7 @@ export function SettingsSidebarBody({ section, query }: { section: SettingsSecti
   });
   return (
     <>
-      <SidebarSearch testId="settings-search" scope="settings" query={query} count={matches?.length ?? 0} onQueryChange={setSettingsQuery} />
+      <SidebarSearch testId="settings-search" query={query} count={matches?.length ?? 0} onQueryChange={setSettingsQuery} />
       {matches && (
         <p data-testid="settings-search-hint" className="mx-2 flex items-start gap-2 px-2 pt-1 pb-1.5 text-ui-11.5 leading-4 text-dim">
           <Kbd className="shrink-0 text-muted">esc</Kbd>
