@@ -18,8 +18,6 @@ pub(crate) struct Claude;
 
 const SIGN_IN_COMMAND: &str = "claude auth login";
 
-const SERVER: &str = "l1";
-const TOOL_PREFIX: &str = "mcp__l1__";
 const VERSION_TIMEOUT: Duration = Duration::from_secs(4);
 const AUTH_TIMEOUT: Duration = Duration::from_secs(8);
 

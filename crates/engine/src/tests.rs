@@ -1,6 +1,5 @@
 use super::*;
 use crate::connection::{CatalogSlot, ConnSlot, DbSlot, Instance};
-use crate::console::{SessionSlot, Work};
 use crate::secrets::SecretSlot;
 use crate::view::{ConnectionView, Known};
 use std::collections::HashMap;
@@ -767,6 +766,8 @@ async fn mssql_count_revalidates_the_tab_after_awaiting_its_catalog() {
 #[cfg(feature = "pg-tests")]
 #[tokio::test]
 async fn a_task_that_panics_holding_the_session_fails_its_run_and_frees_the_tab() {
+    use crate::console::{SessionSlot, Work};
+
     async fn finished(engine: &Engine, tab: TabId, run_id: RunId) -> ConsoleState {
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {

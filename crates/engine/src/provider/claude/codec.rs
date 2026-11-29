@@ -2,9 +2,12 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
-use super::{SERVER, TOOL_PREFIX, models, plan_label};
+use super::{models, plan_label};
 use crate::model::{AgentError, Decision, ToolCallId, TurnOutcome};
 use crate::provider::{AgentEvent, BlockKey, Codec, Handshake, ModelResult, Open, ReplyTo, Step};
+
+const SERVER: &str = "l1";
+const TOOL_PREFIX: &str = "mcp__l1__";
 
 enum HostRequest {
     Initialize,

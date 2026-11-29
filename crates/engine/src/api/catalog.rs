@@ -46,7 +46,7 @@ impl Shared {
         self.converge(instance, || self.wanted(instance));
     }
 
-    pub(crate) fn converge(self: &Arc<Self>, instance: &Arc<Instance>, wanted: impl FnOnce() -> Wanted) {
+    fn converge(self: &Arc<Self>, instance: &Arc<Instance>, wanted: impl FnOnce() -> Wanted) {
         let id = instance.config.id;
         let opened = instance.converge(id, wanted);
         self.republish_connection(id);
@@ -344,7 +344,7 @@ impl Shared {
             .ok_or(DetailError::Gone)
     }
 
-    pub(crate) async fn object_script(
+    async fn object_script(
         self: &Arc<Self>,
         db: &DatabaseRef,
         target: &ScriptTarget,
