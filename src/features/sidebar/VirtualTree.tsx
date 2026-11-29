@@ -3,7 +3,6 @@ import { ChevronRightIcon } from "lucide-react";
 import {
   memo,
   useCallback,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -15,7 +14,7 @@ import {
   type RefObject,
 } from "react";
 import { ContextMenuArea, cx } from "../../ui/primitives";
-import { FOCUS_FIRST_ROW, focusRow } from "./treeFocus";
+import { focusRow } from "./treeFocus";
 import { treeKey, typeAhead, type TreeItem } from "./treeKeys";
 import { useIsPickerOpen, type PickerTarget } from "./VisibilityPopover";
 
@@ -303,15 +302,6 @@ export function VirtualTree({ nodes, scrollRef }: { nodes: readonly TreeNode[]; 
     pendingFocus.current = null;
     focusRow(row);
   });
-
-  useEffect(() => {
-    const el = scrollRef.current;
-    const first = shape.rows[0];
-    if (!el || first === undefined) return;
-    const onFocusFirst = () => focusNode(first);
-    el.addEventListener(FOCUS_FIRST_ROW, onFocusFirst);
-    return () => el.removeEventListener(FOCUS_FIRST_ROW, onFocusFirst);
-  }, [scrollRef, shape, focusNode]);
 
   const onPin = useCallback((key: string, on: boolean) => setPinned((p) => (on ? key : p === key ? null : p)), []);
 

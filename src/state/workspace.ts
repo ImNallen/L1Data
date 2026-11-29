@@ -143,8 +143,6 @@ export type WorkspaceData = {
   /** The tab the Queries dialog showed last, where its sidebar button opens it. Kept in memory only. */
   queriesTab: QueriesTab;
   screen: Screen;
-  /** Filters the connection tree in place. Not saved, and kept across a trip to settings. */
-  treeQuery: string;
   toast: { id: number; text: string } | null;
   cursor: { line: number; col: number };
 };
@@ -397,7 +395,6 @@ type WorkspaceActions = {
   answer(choice: string): void;
   openSettings(section?: SettingsSectionId): void;
   closeSettings(): void;
-  setTreeQuery(query: string): void;
   setSettingsQuery(query: string): void;
   notify(text: string): void;
   setCursor(cursor: { line: number; col: number }): void;
@@ -445,7 +442,6 @@ export const useWorkspace = create<WorkspaceData & WorkspaceActions>()((set, get
   overlay: { kind: "none" },
   queriesTab: "history",
   screen: { kind: "workspace" },
-  treeQuery: "",
   toast: null,
   cursor: { line: 1, col: 1 },
 
@@ -656,7 +652,6 @@ export const useWorkspace = create<WorkspaceData & WorkspaceActions>()((set, get
   },
   openSettings: (section = "general") => set({ screen: { kind: "settings", section, query: "" }, overlay: { kind: "none" } }),
   closeSettings: () => set({ screen: { kind: "workspace" }, overlay: { kind: "none" } }),
-  setTreeQuery: (treeQuery) => set({ treeQuery }),
   setSettingsQuery: (query) => set((s) => (s.screen.kind === "settings" ? { screen: { ...s.screen, query } } : {})),
   notify: (text) => set({ toast: { id: ++toastSeq, text } }),
   setCursor: (cursor) => set({ cursor }),

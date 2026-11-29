@@ -52,25 +52,15 @@ it("splits databases from their objects and gives each tree its own keyboard sto
   for (const tree of [databases, objects]) expect(tree.getAllByRole("treeitem").filter((item) => item.tabIndex === 0)).toHaveLength(1);
 });
 
-it("searches database names separately from object names", async () => {
-  const user = userEvent.setup();
+it("lists tables, then views, then the schema's other objects, with no category switch", () => {
   render(<Sidebar hosted={null} />);
-  await user.type(screen.getByTestId("sidebar-search"), "shop");
-  expect(within(screen.getByRole("tree", { name: "Connections" })).getByText("shop")).toBeTruthy();
-  await user.type(screen.getByTestId("object-search"), "orders");
-  expect(within(screen.getByRole("tree", { name: "Database objects" })).getByTestId("tree-node-Postgres/shop/public/orders")).toBeTruthy();
-  expect(screen.getByTestId("sidebar-search")).toHaveProperty("value", "shop");
-});
-
-it("switches table and view categories without losing access to routines", async () => {
-  const user = userEvent.setup();
-  render(<Sidebar hosted={null} />);
-  expect(screen.queryByTestId("tree-node-Postgres/shop/public/paid_orders")).toBeNull();
-  await user.click(screen.getByRole("button", { name: /^Views/ }));
-  expect(screen.getByTestId("tree-node-Postgres/shop/public/paid_orders")).toBeTruthy();
-  expect(screen.queryByTestId("tree-node-Postgres/shop/public/orders")).toBeNull();
-  await user.click(screen.getByRole("button", { name: /^All/ }));
-  expect(screen.getByTestId("tree-node-Postgres/shop/public/#functions")).toBeTruthy();
+  const objects = within(screen.getByRole("tree", { name: "Database objects" }));
+  const paths = objects.getAllByRole("treeitem").map((r) => r.dataset.testid?.replace("tree-node-Postgres/shop/", ""));
+  expect(paths.slice(0, 3)).toEqual(["public", "public/addresses", "public/categories"]);
+  expect(paths.indexOf("public/suppliers")).toBeLessThan(paths.indexOf("public/low_stock"));
+  expect(paths.slice(-4)).toEqual(["public/low_stock", "public/paid_orders", "public/revenue_by_region", "public/#functions"]);
+  expect(screen.queryByRole("button", { name: /^(Tables|Views|All)/ })).toBeNull();
+  expect(screen.queryByRole("textbox")).toBeNull();
 });
 
 it("puts Queries and new connection at the right of the header, and Settings and Usage at the left of the footer", () => {
@@ -107,21 +97,6 @@ function addSecondDatabase() {
   useCatalog.setState((s) => ({ views: { ...s.views, [dbKey(view.catalog.db)]: view } }));
 }
 
-it("opens the first visible search match in the selected database and category", async () => {
-  addSecondDatabase();
-  const open = vi.spyOn(runActions, "openTableTab").mockResolvedValue(null);
-  const user = userEvent.setup();
-  render(<Sidebar hosted={null} />);
-  await user.type(screen.getByTestId("object-search"), "order");
-  await user.keyboard("{Enter}");
-  expect(open).toHaveBeenLastCalledWith({ db: { connectionId: "p", database: "shop" }, schema: "public", relation: "order_items" });
-  await user.click(screen.getByRole("button", { name: /^Views/ }));
-  expect(screen.queryByTestId("tree-node-Postgres/shop/public/orders")).toBeNull();
-  await user.click(screen.getByTestId("object-search"));
-  await user.keyboard("{Enter}");
-  expect(open).toHaveBeenLastCalledWith({ db: { connectionId: "p", database: "shop" }, schema: "public", relation: "paid_orders" });
-});
-
 it("shows the picked database's notebook, or its start commands, without moving a cell or its staged edits", async () => {
   addSecondDatabase();
   const shop = { connectionId: "p", database: "shop" };
@@ -140,15 +115,10 @@ it("shows the picked database's notebook, or its start commands, without moving 
   expect(screen.getByTestId("tree-node-Postgres/shop/public/orders")).toBeTruthy();
 });
 
-it("does not open a search match when the active cell has no database", async () => {
+it("asks for a database instead of listing objects when the active cell has none", () => {
   runActions.openSqlTab({ db: null });
-  const open = vi.spyOn(runActions, "openTableTab").mockResolvedValue(null);
-  const user = userEvent.setup();
   render(<Sidebar hosted={null} />);
-  expect(screen.queryByTestId("object-search")).toBeNull();
   expect(screen.getByText(/Choose a database to browse/)).toBeTruthy();
-  await user.keyboard("orders{Enter}");
-  expect(open).not.toHaveBeenCalled();
   expect(screen.queryByRole("tree", { name: "Database objects" })).toBeNull();
 });
 
@@ -207,19 +177,6 @@ it("names each connection's environment and reaches its database picker by Tab f
   expect(screen.getByTestId("db-pill-Postgres").getAttribute("aria-expanded")).toBe("true");
 });
 
-it("slides the category thumb to the chosen category and shows each count", async () => {
-  const user = userEvent.setup();
-  render(<Sidebar hosted={null} />);
-  const thumb = screen.getByTestId("category-thumb");
-  expect(thumb.style.transform).toBe("translateX(0%)");
-  expect(screen.getByRole("button", { name: /^Tables/ }).getAttribute("aria-pressed")).toBe("true");
-  await user.click(screen.getByRole("button", { name: /^Views/ }));
-  expect(thumb.style.transform).toBe("translateX(100%)");
-  await user.click(screen.getByRole("button", { name: /^All/ }));
-  expect(thumb.style.transform).toBe("translateX(200%)");
-  expect(screen.getByRole("button", { name: /^All/ }).getAttribute("aria-pressed")).toBe("true");
-});
-
 it("shows a table's row estimate in short form", () => {
   render(<Sidebar hosted={null} />);
   expect(within(screen.getByTestId("tree-node-Postgres/shop/public/addresses")).getByText("18.4k").title).toBe("About 18,400 rows");
@@ -250,11 +207,11 @@ it("explains a failed connection under its row, with Retry and Edit connection",
   expect(useWorkspace.getState().overlay).toEqual({ kind: "connection", editing: "p" });
 });
 
-it("opens one picker from the heading, anchors to it, and returns focus on Done and Escape", async () => {
+it("opens one schema picker from the database row, anchors to the row, and returns focus on Done and Escape", async () => {
   const user = userEvent.setup();
   render(<Sidebar hosted={null} />);
-  const trigger = screen.getByTestId("heading-schema-picker");
-  const anchor = trigger.closest<HTMLElement>("[data-picker-anchor]")!;
+  const trigger = screen.getByTestId("schema-pill-Postgres/shop");
+  const anchor = screen.getByTestId("tree-node-Postgres/shop");
   vi.spyOn(anchor, "getBoundingClientRect").mockReturnValue({
     left: 0,
     top: 300,
@@ -282,31 +239,28 @@ it("opens one picker from the heading, anchors to it, and returns focus on Done 
   expect(document.activeElement).toBe(trigger);
 });
 
-it("closes the heading picker when the selected database changes", async () => {
+it("opens the schema picker of the row's database, whichever database is browsed", async () => {
   addSecondDatabase();
   const user = userEvent.setup();
   render(<Sidebar hosted={null} />);
-  await user.click(screen.getByTestId("heading-schema-picker"));
-  expect(screen.getByRole("dialog").textContent).toContain("shop · Postgres");
-  act(() => useWorkspace.getState().showDatabase({ connectionId: "q", database: "shop" }));
-  expect(screen.queryByRole("dialog")).toBeNull();
-  await user.click(screen.getByTestId("heading-schema-picker"));
+  await user.click(screen.getByTestId("schema-pill-Alpha/shop"));
   expect(screen.getByRole("dialog").textContent).toContain("shop · Alpha");
+  expect(screen.getByTestId("tree-node-Postgres/shop/public/orders")).toBeTruthy();
   await user.keyboard("{Escape}");
 });
 
-it("sends visibility edits immediately and keeps the heading reachable through None and restoration", async () => {
+it("sends visibility edits immediately and keeps the database row's picker reachable through None and restoration", async () => {
   const edit = vi.spyOn(connectionActions, "editView").mockResolvedValue();
   const user = userEvent.setup();
   render(<Sidebar hosted={null} />);
-  const trigger = screen.getByTestId("heading-schema-picker");
+  const trigger = screen.getByTestId("schema-pill-Postgres/shop");
   await user.click(trigger);
   await user.click(screen.getByTestId("picker-none"));
   expect(edit).toHaveBeenLastCalledWith("p", { kind: "Schemas", database: "shop", preset: "None" });
   act(() => useLive.setState({ connections: { p: connectedState("p", [databaseState("shop", true, [])]) } }));
   expect(screen.getAllByRole("dialog")).toHaveLength(1);
   expect(screen.getByText("No schemas shown")).toBeTruthy();
-  expect(screen.getByTestId("heading-schema-picker")).toBe(trigger);
+  expect(screen.getByTestId("schema-pill-Postgres/shop")).toBe(trigger);
   await user.click(screen.getByTestId("picker-done"));
   expect(document.activeElement).toBe(trigger);
   await user.click(trigger);
@@ -320,16 +274,12 @@ it("sends visibility edits immediately and keeps the heading reachable through N
   await user.click(screen.getByTestId("picker-done"));
 });
 
-it("keeps picker search separate from both sidebar searches and distinguishes an empty catalog", async () => {
+it("tells a schema filter with no matches from an empty catalog", async () => {
   const user = userEvent.setup();
   render(<Sidebar hosted={null} />);
-  await user.type(screen.getByTestId("sidebar-search"), "shop");
-  await user.type(screen.getByTestId("object-search"), "orders");
-  await user.click(screen.getByTestId("heading-schema-picker"));
+  await user.click(screen.getByTestId("schema-pill-Postgres/shop"));
   await user.type(screen.getByTestId("picker-filter"), "missing-schema");
   expect(screen.getByText("No matches")).toBeTruthy();
-  expect(screen.getByTestId("sidebar-search")).toHaveProperty("value", "shop");
-  expect(screen.getByTestId("object-search")).toHaveProperty("value", "orders");
   await user.clear(screen.getByTestId("picker-filter"));
   const catalog = { ...shopCatalog("p", 1), schemas: [] };
   act(() => useCatalog.setState({ views: { [dbKey(catalog.db)]: buildCatalogView(catalog) } }));
@@ -355,14 +305,11 @@ it("edits database rows and the system switch without waiting for Done", async (
   expect(document.activeElement).toBe(screen.getByTestId("db-pill-Postgres"));
 });
 
-it("shows authoritative schema loading and failure states with catalog retry", async () => {
+it("shows a failed catalog refresh in the schema picker with catalog retry", async () => {
   const refresh = vi.spyOn(connectionActions, "refreshCatalog").mockResolvedValue();
-  useCatalog.setState({ views: {} });
-  useLive.setState({ connections: { p: connectedState("p", [{ ...databaseState("shop", true, []), catalog: { kind: "Loading" } }]) } });
   const user = userEvent.setup();
   render(<Sidebar hosted={null} />);
-  await user.click(screen.getByTestId("heading-schema-picker"));
-  expect(screen.getByText("Loading schemas")).toBeTruthy();
+  await user.click(screen.getByTestId("schema-pill-Postgres/shop"));
   act(() =>
     useLive.setState({
       connections: {
