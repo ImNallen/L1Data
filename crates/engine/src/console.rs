@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use futures_util::{Stream, StreamExt};
+use futures_util::{FutureExt, Stream, StreamExt};
 use tokio::sync::{Mutex, watch};
 
 use crate::Shared;
@@ -960,6 +960,7 @@ async fn run_outputs(
     let run_id = plan.run_id;
     let started = Instant::now();
     let mut last_emit = Instant::now();
+    let mut publish_at: Option<Instant> = None;
     let mut active: Option<(Arc<ResultSet>, usize)> = None;
     let mut outputs = Vec::new();
     let mut rows: Option<u64> = None;
@@ -984,7 +985,24 @@ async fn run_outputs(
         plan.page.is_none().then(|| crate::sql::repeated_read(sql, plan.connection.database_kind)).flatten();
     let mut stream = session.query(sql);
     loop {
-        let next = if log.is_empty() { stream.next().await } else { log.wait(&mut stream).await };
+        let ready = if publish_at.is_some() { stream.next().now_or_never() } else { None };
+        let next = if let Some(next) = ready {
+            next
+        } else {
+            let waiting = async { if log.is_empty() { stream.next().await } else { log.wait(&mut stream).await } };
+            match publish_at {
+                Some(at) => tokio::select! {
+                    biased;
+                    next = waiting => next,
+                    _ = tokio::time::sleep_until(at.into()) => {
+                        publish(&mut log, index, &active, &mut outputs, started).await?;
+                        (last_emit, publish_at) = (Instant::now(), None);
+                        continue;
+                    }
+                },
+                None => waiting.await,
+            }
+        };
         let Some(event) = next else { break };
         match event {
             Err(error) => {
@@ -1065,8 +1083,10 @@ async fn run_outputs(
                     .await?;
             }
             Ok(QueryEvent::Row(cells)) => {
-                if let Some((set, _)) = &active {
+                if let Some((set, out)) = &active {
                     set.push_row(cells.iter().map(|v| v.as_deref()), caps);
+                    let shown = matches!(&outputs[*out], RunOutput::Rows { result, .. } if result.rows_seen > 0);
+                    publish_at.get_or_insert(if shown { last_emit + STREAM_EMIT_INTERVAL } else { Instant::now() });
                 } else {
                     failure = Some(crate::session::error("Driver returned a row without result metadata"));
                     break;
@@ -1110,15 +1130,8 @@ async fn run_outputs(
             }
         }
         if last_emit.elapsed() >= STREAM_EMIT_INTERVAL {
-            last_emit = Instant::now();
-            log.send();
-            if let Some((set, out)) = &active {
-                set.set_elapsed(elapsed_ms(started));
-                outputs[*out] = RunOutput::Rows { result: set.meta(), state: RowsState::Streaming };
-            }
-            console
-                .edit(shared, run_id, |inner| Console::statements_mut(inner)[index].outputs = outputs.clone())
-                .await?;
+            publish(&mut log, index, &active, &mut outputs, started).await?;
+            (last_emit, publish_at) = (Instant::now(), None);
         }
     }
     drop(stream);
@@ -1141,6 +1154,22 @@ async fn run_outputs(
         (None, Some(error)) => Err(Failed { error, logged: true, server_done: false }),
         (None, None) => Ok((rows, tags)),
     })
+}
+
+async fn publish(
+    log: &mut OutputBatch<'_>,
+    index: usize,
+    active: &Option<(Arc<ResultSet>, usize)>,
+    outputs: &mut [RunOutput],
+    started: Instant,
+) -> Result<(), Orphaned> {
+    log.send();
+    if let Some((set, out)) = active {
+        set.set_elapsed(elapsed_ms(started));
+        outputs[*out] = RunOutput::Rows { result: set.meta(), state: RowsState::Streaming };
+    }
+    let outputs = outputs.to_vec();
+    log.console.edit(log.shared, log.run_id, |inner| Console::statements_mut(inner)[index].outputs = outputs).await
 }
 
 struct Failed {

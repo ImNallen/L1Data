@@ -1085,6 +1085,53 @@ async fn big_result_truncates_at_max_rows_and_keeps_counting() {
 }
 
 #[tokio::test]
+async fn rows_already_received_publish_before_the_server_sends_more() {
+    let mut h = Harness::start().await;
+    let tab = h.sql_tab(TxnMode::AutoCommit).await;
+    // Rows 1 to 3 come at once; each is over 8 KB, so the server's 8 KB send buffer flushes rows 1
+    // and 2 whole. Row 4 then takes a second, and nothing else arrives meanwhile.
+    let sql =
+        "select g, repeat('x', 9000) as pad, pg_sleep(case when g <= 3 then 0 else 1 end) from generate_series(1, 4) g";
+    let started = Instant::now();
+    let accepted = h.start_run(tab, sql).await;
+    let (mut first, mut both) = (None, None);
+    loop {
+        let AppEvent::ConsoleChanged(state) = h.next_event().await else { continue };
+        if state.tab_id != tab {
+            continue;
+        }
+        let at = started.elapsed();
+        let shown = match &state.run {
+            RunState::Running { run_id, statements, .. } if *run_id == accepted.run_id => statements
+                .iter()
+                .flat_map(|s| &s.outputs)
+                .filter_map(|o| match o {
+                    RunOutput::Rows { result, .. } => Some(result.row_count),
+                    _ => None,
+                })
+                .max()
+                .unwrap_or(0),
+            RunState::Finished { run_id, outcome, .. } if *run_id == accepted.run_id => {
+                assert_eq!(*outcome, RunOutcome::Ok);
+                let first = first.expect("a snapshot showed rows while the run was going");
+                let both = both.expect("a snapshot showed both received rows while the run was going");
+                assert!(at >= Duration::from_secs(1), "row 4 takes a second: {at:?}");
+                assert!(at - first >= Duration::from_millis(500), "first rows at {first:?}, finished at {at:?}");
+                assert!(at - both >= Duration::from_millis(500), "both rows at {both:?}, finished at {at:?}");
+                return;
+            }
+            _ => continue,
+        };
+        if shown >= 1 {
+            first.get_or_insert(at);
+        }
+        if shown >= 2 {
+            both.get_or_insert(at);
+        }
+    }
+}
+
+#[tokio::test]
 async fn aggregate_orders_total_matches_sql_sum_only_when_every_row_is_stored() {
     let mut h = Harness::start().await;
     let tab = h.sql_tab(TxnMode::AutoCommit).await;
