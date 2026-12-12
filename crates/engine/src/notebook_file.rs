@@ -78,12 +78,15 @@ pub(crate) fn print(notebook: &NotebookText) -> (String, bool) {
     for cell in &notebook.cells {
         let m = &cell.meta;
         let table = m.table.as_ref().map(|t| format!("{}.{}", quote_name(&t.schema), quote_name(&t.table)));
+        let charts =
+            (!m.charts.is_empty()).then(|| serde_json::to_string(&m.charts).expect("chart fields serialize as JSON"));
         out.push_str(MARKER);
         let known = [
             ("title", m.title.as_deref()),
             ("schema", m.schema.as_deref()),
             ("table", table.as_deref()),
             ("mode", m.manual.then_some("manual")),
+            ("charts", charts.as_deref()),
             (CELL, m.map.as_ref().map(|_| MAP)),
             (COLUMNS, m.map.as_ref().and_then(|map| (map.columns == MapColumns::Keys).then_some("keys"))),
         ];
@@ -218,6 +221,10 @@ fn cell_meta(pairs: Vec<MetaPair>, free: &str, kind: Kind) -> CellMeta {
                 meta.table = table_of(&pair.value)
             }
             "mode" if !map && !meta.manual && pair.value == "manual" => meta.manual = true,
+            "charts" if !map && meta.charts.is_empty() => match serde_json::from_str::<Vec<_>>(&pair.value) {
+                Ok(charts) if !charts.is_empty() => meta.charts = charts,
+                _ => meta.unknown.push(pair),
+            },
             CELL if map && meta.map.is_none() && pair.value == MAP => meta.map = Some(MapCell::default()),
             COLUMNS if map && columns.is_none() && column_mode(&pair.value).is_some() => {
                 columns = column_mode(&pair.value)
@@ -411,6 +418,19 @@ GROUP BY 1;
 -- %% table=\"public.orders\"
 SELECT * FROM \"public\".\"orders\"
 ";
+
+    #[test]
+    fn chart_choices_round_trip_by_result_and_column_name() {
+        use crate::model::{ChartKind, SavedChart};
+        let mut book = revenue();
+        book.cells[0].meta.charts = vec![
+            SavedChart { index: 0, kind: ChartKind::Bar, x: None, y: "net \"sales\"".into(), visible: false },
+            SavedChart { index: 1, kind: ChartKind::Line, x: Some("date".into()), y: "sum".into(), visible: true },
+        ];
+        assert_eq!(parse(&print(&book).0), book);
+        let future = "-- l1 notebook:\n-- %% charts=\"future\"\nselect 1\n";
+        assert_eq!(print(&parse(future)).0, future);
+    }
 
     fn revenue() -> NotebookText {
         let first = CellMeta { schema: Some("public".into()), ..titled("Revenue by region") };

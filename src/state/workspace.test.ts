@@ -90,6 +90,7 @@ describe("notebook files", () => {
     table: null,
     file,
     collapsed: false,
+    charts: [],
     map: null,
   });
   const layout = {

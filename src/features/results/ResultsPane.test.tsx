@@ -181,8 +181,14 @@ it("switches a result with a number column between rows and a chart", async () =
   await act(async () => fireEvent.click(chart));
   expect(chart.getAttribute("aria-pressed")).toBe("true");
   expect(await screen.findByRole("img", { name: "Bar chart of revenue by region, 2 points" })).toBeTruthy();
+  expect(useWorkspace.getState().tabs[tab.id]?.charts).toEqual([{ index: 0, kind: "Bar", x: "region", y: "revenue", visible: true }]);
+  await act(async () => {
+    useWorkspace.setState({ resultDisplay: {} });
+  });
+  expect(await screen.findByRole("img", { name: "Bar chart of revenue by region, 2 points" })).toBeTruthy();
   await act(async () => fireEvent.click(rows));
   expect(screen.queryByTestId("chart-view")).toBeNull();
+  expect(useWorkspace.getState().tabs[tab.id]?.charts?.[0]?.visible).toBe(false);
 });
 
 it("offers no chart for a result without a number column, or for a plan", async () => {

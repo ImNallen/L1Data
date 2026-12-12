@@ -125,6 +125,7 @@ function cellTabs(cells: readonly NotebookCell[], db: DatabaseRef | null, reuse:
       title: meta.title ?? table?.table ?? untitled,
       console: { db, mode: meta.manual ? "Manual" : "AutoCommit", ...(meta.schema && { schema: meta.schema }) },
       table,
+      ...(meta.charts?.length && { charts: meta.charts }),
       ...(meta.map && { map: { columns: meta.map.columns } }),
     });
   });

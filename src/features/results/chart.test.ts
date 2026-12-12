@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ColumnMeta, TypeCategory } from "../../ipc/bindings";
-import { defaultChart, niceTicks, yColumns } from "./chart";
+import { defaultChart, niceTicks, restoreChart, yColumns } from "./chart";
 
 const col = (name: string, category: TypeCategory, display = category.toLowerCase()): ColumnMeta => ({ name, type: { display, category }, source: null });
 
@@ -20,6 +20,17 @@ describe("yColumns", () => {
   it("is empty for a result with no number column", () => {
     expect(yColumns([col("t", "Text"), col("day", "Temporal")])).toEqual([]);
   });
+});
+
+it("restores axes by unique names and falls back to rows when a column is missing, duplicated or no longer numeric", () => {
+  const saved = { index: 0, kind: "Line" as const, x: "day", y: "sum", visible: true };
+  const day = col("day", "Temporal");
+  const sum = col("sum", "Numeric");
+  expect(restoreChart([sum, day], saved)).toEqual({ kind: "Line", x: 1, y: 0 });
+  expect(restoreChart([sum], { ...saved, x: null })).toEqual({ kind: "Line", x: null, y: 0 });
+  expect(restoreChart([sum], saved)).toBeNull();
+  expect(restoreChart([sum, day, sum], saved)).toBeNull();
+  expect(restoreChart([day, col("sum", "Text")], saved)).toBeNull();
 });
 
 describe("defaultChart", () => {

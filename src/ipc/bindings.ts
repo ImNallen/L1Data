@@ -300,6 +300,7 @@ export type CellMeta = {
 	manual: boolean,
 	/**  The cell is a schema map, with no table, no manual mode, and no text. */
 	map: MapCell | null,
+	charts?: SavedChart[],
 	/**  Keys this build does not read, and known keys whose value it cannot, written back as they were. */
 	unknown: MetaPair[],
 };
@@ -340,6 +341,8 @@ export type ChangeRef = {
 	kind: ChangeKind,
 	index: number,
 };
+
+export type ChartKind = "Bar" | "Line";
 
 export type ChartSeries = {
 	/**
@@ -1634,6 +1637,14 @@ export type SaveTarget =
  */
 { kind: "New"; path: string; format: FileFormat | null; taken: string[] };
 
+export type SavedChart = {
+	index: number,
+	kind: ChartKind,
+	x: string | null,
+	y: string,
+	visible: boolean,
+};
+
 /**
  *  Every readable saved query, most recently used first. `rev` rises with every write that
  *  changes a row.
@@ -1998,6 +2009,7 @@ export type TabSnapshot = {
 	collapsed: boolean,
 	/**  `Some` for a schema map cell, which draws `console.schema` of its database and holds no SQL, so its `text` is empty. */
 	map: MapCell | null,
+	charts: SavedChart[],
 };
 
 /**  Staged edits to one table, applied together by `table_apply`. Rows to update or delete are found by primary key. */

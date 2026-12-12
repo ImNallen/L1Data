@@ -52,7 +52,7 @@ import {
   submitEdits,
   updateTableQuery,
 } from "../editor/runActions";
-import { defaultChart, type ChartSpec } from "./chart";
+import { defaultChart, restoreChart, type ChartSpec } from "./chart";
 import { editTarget, readOnlyReasonText, withRowCheck, type EditTarget } from "./editTarget";
 import { ChartView } from "./ChartView";
 import { ExportMenu } from "./ExportMenu";
@@ -458,11 +458,26 @@ export function ResultsPane({ tabId }: { tabId: TabId | null }) {
   const output = useLive((s) => (tabId ? s.output[tabId] : undefined)) ?? NO_OUTPUT;
   const shownRef = shown ? refKey(shown.meta.ref) : "";
   const storedPref = useWorkspace((s) => (tabId ? s.resultDisplay[tabId]?.[shownRef] : undefined));
-  const pref: ResultDisplayPref = storedPref ?? { key: shownRef, display: "default", chart: null };
+  const columns = shown && !shown.plan ? shown.meta.columns : undefined;
+  const saved = tab?.charts?.find((c) => c.index === shown?.index);
+  const restored = !storedPref && columns && saved ? restoreChart(columns, saved) : null;
+  const pref: ResultDisplayPref = storedPref ?? { key: shownRef, display: restored && saved?.visible ? "chart" : "default", chart: restored };
+  const chartDefault = columns ? defaultChart(columns) : null;
   const setDisplayPref = (next: ResultDisplayPref) => {
-    if (tabId) useWorkspace.getState().setResultDisplay(tabId, next);
+    if (!tabId || !shown) return;
+    const spec = next.chart ?? chartDefault;
+    const chart =
+      columns && spec && (next.display === "chart" || next.chart)
+        ? {
+            index: shown.index,
+            kind: spec.kind,
+            x: spec.x === null ? null : columns[spec.x]!.name,
+            y: columns[spec.y]!.name,
+            visible: next.display === "chart",
+          }
+        : undefined;
+    useWorkspace.getState().setResultDisplay(tabId, { ...next, chart: spec }, chart);
   };
-  const chartDefault = shown && !shown.plan ? defaultChart(shown.meta.columns) : null;
   const view = resultView(run, picked, output.entries.length > 0, pref.display);
   const showDisplay = (next: ResultDisplay) => {
     setDisplayPref({ ...pref, display: next });

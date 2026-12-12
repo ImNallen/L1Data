@@ -1,6 +1,6 @@
-import type { ColumnMeta } from "../../ipc/bindings";
+import type { ColumnMeta, SavedChart } from "../../ipc/bindings";
 
-export type ChartKind = "Bar" | "Line";
+export type ChartKind = SavedChart["kind"];
 
 /** Column indexes into the result. `x: null` plots against the row number. */
 export type ChartSpec = { kind: ChartKind; x: number | null; y: number };
@@ -22,6 +22,16 @@ export function defaultChart(columns: readonly ColumnMeta[]): ChartSpec | null {
   if (time >= 0) return { kind: "Line", x: time, y };
   const label = columns.findIndex((c, i) => i !== y && !isNumber(c));
   return { kind: "Bar", x: label >= 0 ? label : null, y };
+}
+
+export function restoreChart(columns: readonly ColumnMeta[], saved: SavedChart): ChartSpec | null {
+  const unique = (name: string) => {
+    const index = columns.findIndex((c) => c.name === name);
+    return index >= 0 && !columns.some((c, i) => i !== index && c.name === name) ? index : -1;
+  };
+  const x = saved.x === null ? null : unique(saved.x);
+  const y = unique(saved.y);
+  return x === -1 || !yColumns(columns).includes(y) ? null : { kind: saved.kind, x, y };
 }
 
 /** Three to five round ticks, from the first at or below `min` to the first at or above `max`. */

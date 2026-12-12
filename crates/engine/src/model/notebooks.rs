@@ -97,8 +97,26 @@ pub struct CellMeta {
     pub manual: bool,
     /// The cell is a schema map, with no table, no manual mode, and no text.
     pub map: Option<MapCell>,
+    #[serde(default)]
+    pub charts: Vec<SavedChart>,
     /// Keys this build does not read, and known keys whose value it cannot, written back as they were.
     pub unknown: Vec<MetaPair>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedChart {
+    pub index: u16,
+    pub kind: ChartKind,
+    pub x: Option<String>,
+    pub y: String,
+    pub visible: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum ChartKind {
+    Bar,
+    Line,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]

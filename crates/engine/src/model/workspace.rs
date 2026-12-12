@@ -1,4 +1,6 @@
-use super::{ChatId, ConnectionId, DatabaseRef, MetaPair, NotebookId, ParamValue, TabId, TableQuery, TxnMode};
+use super::{
+    ChatId, ConnectionId, DatabaseRef, MetaPair, NotebookId, ParamValue, SavedChart, TabId, TableQuery, TxnMode,
+};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::HashMap;
@@ -154,6 +156,7 @@ pub struct TabSnapshot {
     pub collapsed: bool,
     /// `Some` for a schema map cell, which draws `console.schema` of its database and holds no SQL, so its `text` is empty.
     pub map: Option<MapCell>,
+    pub charts: Vec<SavedChart>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -226,6 +229,7 @@ impl<'de> Deserialize<'de> for TabSnapshot {
             #[serde(default)]
             collapsed: bool,
             map: Option<serde_json::Value>,
+            charts: Option<serde_json::Value>,
         }
         #[derive(Deserialize)]
         #[serde(untagged)]
@@ -234,7 +238,7 @@ impl<'de> Deserialize<'de> for TabSnapshot {
             Current(Current),
         }
         Ok(match Saved::deserialize(d)? {
-            Saved::Current(Current { id, title, text, console, table, file, collapsed, map }) => Self {
+            Saved::Current(Current { id, title, text, console, table, file, collapsed, map, charts }) => Self {
                 id,
                 title,
                 text,
@@ -243,10 +247,19 @@ impl<'de> Deserialize<'de> for TabSnapshot {
                 file: file.and_then(FileSnapshot::lenient),
                 collapsed,
                 map: map.map(MapCell::lenient),
+                charts: charts.and_then(|c| serde_json::from_value(c).ok()).unwrap_or_default(),
             },
-            Saved::Legacy(Legacy::Sql { id, title, text, console }) => {
-                Self { id, title, text: Some(text), console, table: None, file: None, collapsed: false, map: None }
-            }
+            Saved::Legacy(Legacy::Sql { id, title, text, console }) => Self {
+                id,
+                title,
+                text: Some(text),
+                console,
+                table: None,
+                file: None,
+                collapsed: false,
+                map: None,
+                charts: vec![],
+            },
             Saved::Legacy(Legacy::Table { id, connection_id, database, schema, table, page, query }) => Self {
                 id,
                 title: table.clone(),
@@ -261,6 +274,7 @@ impl<'de> Deserialize<'de> for TabSnapshot {
                 file: None,
                 collapsed: false,
                 map: None,
+                charts: vec![],
             },
         })
     }

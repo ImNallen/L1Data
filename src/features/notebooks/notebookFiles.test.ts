@@ -23,7 +23,7 @@ import { defaultFileName, notebookDatabase, openNotebookFiles, reconcileNotebook
 
 const ws = () => useWorkspace.getState();
 const PLAIN = { bom: false, crlf: false };
-const NO_META: CellMeta = { title: null, schema: null, table: null, manual: false, map: null, unknown: [] };
+const NO_META: CellMeta = { title: null, schema: null, table: null, manual: false, map: null, charts: [], unknown: [] };
 const NO_HEADER: NotebookHeader = { connection: null, kind: null, database: null, params: [], unknown: [] };
 
 type Call = { cmd: string; args: Record<string, unknown> };
