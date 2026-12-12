@@ -156,6 +156,17 @@ describe("a notebook run", () => {
     expect(ws().toast?.text).toBe("No cell is stale.");
   });
 
+  it("takes the values before parameter discovery yields", async () => {
+    const engine = fakeEngine();
+    const nb = notebook("select :x::int");
+    ws().mergeParams(nb.id, [{ name: ":x", value: "1" }]);
+    const done = runNotebook(nb.id, "all");
+    ws().mergeParams(nb.id, [{ name: ":x", value: "2" }]);
+    await done;
+    expect(engine.sent[0]?.params).toEqual([{ name: ":x", value: "1" }]);
+    expect(staleReason(nb.cells[0]!)).toBe("Parameter :x changed since this cell ran.");
+  });
+
   it("uses one set of values throughout a run and refreshes only cells that used a changed value", async () => {
     const engine = fakeEngine();
     const nb = notebook("select :x::int", "select :x::int + 1", "select 3");

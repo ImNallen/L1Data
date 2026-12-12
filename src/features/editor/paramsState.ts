@@ -1,6 +1,7 @@
 import { create } from "zustand";
-import type { NotebookId, Param, ParamValue } from "../../ipc/bindings";
-import { missingParams } from "../../state/notebookParams";
+import type { Param, ParamValue } from "../../ipc/bindings";
+import type { Notebook } from "../../state/notebooks";
+import { mergedParams, missingParams } from "../../state/notebookParams";
 import { useWorkspace } from "../../state/workspace";
 
 let sequence = 0;
@@ -31,8 +32,13 @@ export function cancelStaleParams(): void {
  * The notebook's whole list once it has a value for each of `names`. It asks only for the names it has no value for,
  * each starting empty, and merges the accepted values into the notebook. `null` on Cancel, or once `valid` fails.
  */
-export async function resolveParams(id: NotebookId, names: readonly Param[], description: string, valid: () => boolean): Promise<ParamValue[] | null> {
-  const missing = missingParams(names, useWorkspace.getState().notebooks[id]?.params ?? []);
+export async function resolveParams(
+  { id, params }: Notebook,
+  names: readonly Param[],
+  description: string,
+  valid: () => boolean,
+): Promise<ParamValue[] | null> {
+  const missing = missingParams(names, params);
   if (missing.length > 0) {
     finishParams(null);
     const accepted = await new Promise<ParamValue[] | null>((resolve) =>
@@ -40,6 +46,7 @@ export async function resolveParams(id: NotebookId, names: readonly Param[], des
     );
     if (!accepted || !valid()) return null;
     useWorkspace.getState().mergeParams(id, accepted);
+    return mergedParams(params, accepted);
   }
-  return useWorkspace.getState().notebooks[id]?.params ?? null;
+  return params;
 }

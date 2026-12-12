@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { commands, type NotebookId, type Param, type ParamValue, type RunTarget, type TabId, type WriteDigest } from "../../ipc/bindings";
+import type { Notebook } from "../../state/notebooks";
 import { whenFinished } from "../../state/live";
 import { confirm, isMapCell, isSqlTab, shownNotebook, useWorkspace } from "../../state/workspace";
 import { textOf } from "../editor/editorStates";
@@ -55,7 +56,7 @@ export async function runNotebook(id: NotebookId, scope: RunScope): Promise<void
   const run: NotebookRun = { notebook: id, cells, at: 0, phase: "preparing" };
   put(run);
   try {
-    const plan = await preflight(run);
+    const plan = await preflight(run, notebook);
     if (plan) await sequence(run, plan);
   } finally {
     useRuns.setState((s) => {
@@ -87,12 +88,12 @@ function description(run: NotebookRun): string {
 }
 
 type RunPlan = { values: ParamValue[]; digests: Map<TabId, WriteDigest> };
-async function preflight(run: NotebookRun): Promise<RunPlan | null> {
+async function preflight(run: NotebookRun, notebook: Notebook): Promise<RunPlan | null> {
   const found = await Promise.all(run.cells.map(params));
   if (!live(run)) return null;
   const reach = run.cells.slice(0, horizon(found) + 1);
   const names = found.slice(0, reach.length).flatMap((f) => f ?? []);
-  const values = await resolveParams(run.notebook, names, description(run), () => live(run));
+  const values = await resolveParams(notebook, names, description(run), () => live(run));
   if (!values || !live(run)) return null;
   const asks: (CellAsk & { id: TabId })[] = [];
   for (const id of reach) {

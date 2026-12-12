@@ -262,7 +262,7 @@ async function runTab(tabId: TabId, target?: PageTarget, script?: RunTarget, mod
     if (!notebook) return;
     const db = destination.db;
     const description = db ? `${ws().configs[db.connectionId]?.name ?? db.connectionId} / ${db.database}` : "";
-    const params = await resolveParams(notebook.id, discovered.data, description, valid);
+    const params = await resolveParams(notebook, discovered.data, description, valid);
     if (!params || !valid()) return;
     request = scriptRequest(tabId, text, runTarget, mode, params);
   }
