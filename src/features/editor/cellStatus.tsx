@@ -17,7 +17,6 @@ const onStaleInputs = (changed: () => void) => {
   };
 };
 
-/** Why the cell's last run no longer matches the cells it inlined, or "" while it does. */
 export function useStaleReason(id: TabId): string {
   const reason = () => staleReason(id);
   return useSyncExternalStore(onStaleInputs, reason, reason);

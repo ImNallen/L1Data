@@ -8,6 +8,7 @@ import { activeId, useWorkspace } from "../../state/workspace";
 import { dropEditor, seedEditor } from "../editor/editorStates";
 import { finishParams, useParams } from "../editor/paramsState";
 import { forgetTab, openSqlTab } from "../editor/runActions";
+import { staleReason } from "./cellReferences";
 import { notebookRunning, runNotebook, stopNotebookRun } from "./notebookRun";
 
 const ws = () => useWorkspace.getState();
@@ -144,7 +145,7 @@ describe("a notebook run", () => {
   it("runs the stale cells, or the active cell and those after it", async () => {
     const engine = fakeEngine();
     const nb = notebook("select 1", "select 2", "select 3");
-    ws().setRunSources(nb.cells[2]!, [{ name: "cell 1", text: "select 0" }]);
+    ws().setRunInputs(nb.cells[2]!, { sources: [{ name: "cell 1", text: "select 0" }], params: [] });
     await runNotebook(nb.id, "stale");
     expect(engine.texts()).toEqual(["select 3"]);
 
@@ -153,6 +154,28 @@ describe("a notebook run", () => {
     expect(engine.texts()).toEqual(["select 3", "select 2", "select 3"]);
     await runNotebook(nb.id, "stale");
     expect(ws().toast?.text).toBe("No cell is stale.");
+  });
+
+  it("uses one set of values throughout a run and refreshes only cells that used a changed value", async () => {
+    const engine = fakeEngine();
+    const nb = notebook("select :x::int", "select :x::int + 1", "select 3");
+    const set = (value: string | null) => ws().mergeParams(nb.id, [{ name: ":x", value }]);
+    set("7");
+    const off = useLive.subscribe((s) => {
+      if (s.consoles[nb.cells[0]!]?.run.kind === "Running") set("8");
+    });
+    await runNotebook(nb.id, "all");
+    off();
+    expect(engine.sent.map((s) => s.params[0]?.value)).toEqual(["7", "7", "7"]);
+    expect(nb.cells.map(staleReason)).toEqual(["Parameter :x changed since this cell ran.", "Parameter :x changed since this cell ran.", ""]);
+    set("7");
+    expect(nb.cells.map(staleReason)).toEqual(["", "", ""]);
+    set(null);
+    await runNotebook(nb.id, "stale");
+    expect(engine.texts().slice(3)).toEqual(["select :x::int", "select :x::int + 1"]);
+    expect(nb.cells.map(staleReason)).toEqual(["", "", ""]);
+    ws().removeParam(nb.id, ":x");
+    expect(staleReason(nb.cells[0]!)).toBe("Parameter :x changed since this cell ran.");
   });
 
   it("leaves a running notebook alone", async () => {

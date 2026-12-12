@@ -1577,6 +1577,7 @@ export type RunAccepted = {
 	statements: DocRange[],
 	/**  Each cell the run inlined for a reference, directly or through another cell, once, with the text it used. */
 	sources: CellSource[],
+	usedParams: string[],
 };
 
 export type RunError = { kind: "Busy" } | { kind: "NoStatement" } | { kind: "NotConfigured" } | 

@@ -167,7 +167,7 @@ function drillAnswers(sql: string, on = db) {
 function acceptRuns() {
   vi.spyOn(commands, "consoleConfigure").mockResolvedValue({ status: "ok", data: {} as ConsoleState });
   vi.spyOn(commands, "scriptParams").mockResolvedValue({ status: "ok", data: [] });
-  return vi.spyOn(commands, "consoleRun").mockResolvedValue({ status: "ok", data: { runId: 1, statements: [], sources: [] } });
+  return vi.spyOn(commands, "consoleRun").mockResolvedValue({ status: "ok", data: { runId: 1, statements: [], sources: [], usedParams: [] } });
 }
 
 it("opens the rows behind a clicked bar in a new cell after the chart's cell and runs it", async () => {

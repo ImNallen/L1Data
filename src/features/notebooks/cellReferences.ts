@@ -28,10 +28,17 @@ export function notebookSources(id: TabId): CellSource[] {
   });
 }
 
-/** Why the cell's result no longer matches the cells it references, or "" while it does. */
 export function staleReason(id: TabId): string {
-  const sources = ws().runSources[id];
-  return sources?.length ? stalenessText(staleness(sources, notebookSources(id))) : "";
+  const inputs = ws().runInputs[id];
+  if (!inputs) return "";
+  const reasons = inputs.sources.length ? staleness(inputs.sources, notebookSources(id)) : [];
+  if (inputs.params.length) {
+    const current = notebookOf(ws().notebooks, id)?.params;
+    for (const { name, value } of inputs.params) {
+      if (current?.find((p) => p.name === name)?.value !== value) reasons.push({ name, why: "parameter" });
+    }
+  }
+  return stalenessText(reasons);
 }
 
 let timer: ReturnType<typeof setTimeout> | undefined;

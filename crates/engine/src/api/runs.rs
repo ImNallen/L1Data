@@ -15,6 +15,7 @@ struct PlannedRun {
     script: params::ExecutableScript,
     statements: Vec<PlannedStmt>,
     sources: Vec<CellSource>,
+    used_params: Vec<String>,
 }
 
 impl PlannedRun {
@@ -88,13 +89,15 @@ impl Engine {
         let mut explain_mode = None;
         let mut page = None;
         let mut sources = Vec::new();
+        let mut used_params = Vec::new();
         let executable = match r {
             RunRequest::Script { text, target, mode, params, cells } => {
                 explain_mode = mode.explain();
                 let values = params::Values::new(params)?;
-                let (script, inlined) =
+                let (script, inlined, used) =
                     params::prepare(text, target, connection.database_kind, &values, &cells)?.executable()?;
                 sources = inlined;
+                used_params = used;
                 script
             }
             RunRequest::TablePage { schema, table, page: index, query } => {
@@ -159,6 +162,7 @@ impl Engine {
             script: executable,
             statements,
             sources,
+            used_params,
         })
     }
 
@@ -197,7 +201,7 @@ impl Engine {
             }
             Err(error) => return Err(error),
         };
-        let PlannedRun { config, connection, page, script, statements, sources, .. } = planned;
+        let PlannedRun { config, connection, page, script, statements, sources, used_params, .. } = planned;
         let params::ExecutableScript { text, ranges, .. } = script;
         match admitted {
             Admitted::Showplan(prepared) => {
@@ -216,7 +220,7 @@ impl Engine {
                 console.start_run(&mut inner, s, run_id, &ranges);
                 drop(inner);
                 s.spawn_holding(console.clone(), run_id, showplan::run(console.clone(), s.clone(), launch));
-                Ok(RunAccepted { run_id, statements: ranges, sources })
+                Ok(RunAccepted { run_id, statements: ranges, sources, used_params })
             }
             Admitted::Explain(prepared) => {
                 let run_id = s.next_run_id();
@@ -234,7 +238,7 @@ impl Engine {
                 console.start_run(&mut inner, s, run_id, &ranges);
                 drop(inner);
                 s.spawn_holding(console.clone(), run_id, explain::run(console.clone(), s.clone(), launch));
-                Ok(RunAccepted { run_id, statements: ranges, sources })
+                Ok(RunAccepted { run_id, statements: ranges, sources, used_params })
             }
             Admitted::Run { checked, read_only } => {
                 let writes_stay_unasked = checked.writes_stay_unasked();
@@ -263,7 +267,7 @@ impl Engine {
                     run_id,
                     console::run_task(console.clone(), s.clone(), session, plan, stop),
                 );
-                Ok(RunAccepted { run_id, statements: ranges, sources })
+                Ok(RunAccepted { run_id, statements: ranges, sources, used_params })
             }
         }
     }

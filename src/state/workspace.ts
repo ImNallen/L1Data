@@ -132,8 +132,8 @@ export type WorkspaceData = {
   activeResult: Record<TabId, ResultPick>;
   /** Rows, plan, or chart for each result of the tab's latest run, keyed by `refKey`. A new run starts from the default. */
   resultDisplay: Record<TabId, Record<string, ResultDisplayPref>>;
-  /** The cells the tab's latest run inlined through `{{name}}`, with the text it used. Kept in memory, as results are. */
-  runSources: Record<TabId, Source[]>;
+  /** Inputs used by the latest run, kept in memory with its results. */
+  runInputs: Record<TabId, { sources: Source[]; params: ParamValue[] }>;
   settings: Settings;
   selected: RelationRef | null;
   overlay: Overlay;
@@ -378,7 +378,7 @@ type WorkspaceActions = {
   setLayout(patch: Partial<Layout>): void;
   setActiveResult(id: TabId, pick: ResultPick): void;
   setResultDisplay(id: TabId, pref: ResultDisplayPref): void;
-  setRunSources(id: TabId, sources: Source[]): void;
+  setRunInputs(id: TabId, inputs: WorkspaceData["runInputs"][TabId]): void;
   upsertConfig(c: ConnectionConfig): void;
   removeConfig(id: ConnectionId): void;
   setSettings(s: Settings): void;
@@ -431,7 +431,7 @@ export const useWorkspace = create<WorkspaceData & WorkspaceActions>()((set, get
   configs: {},
   activeResult: {},
   resultDisplay: {},
-  runSources: {},
+  runInputs: {},
   settings: DEFAULT_SETTINGS,
   selected: null,
   overlay: { kind: "none" },
@@ -530,19 +530,19 @@ export const useWorkspace = create<WorkspaceData & WorkspaceActions>()((set, get
       const { [id]: _, ...tabs } = s.tabs;
       const { [id]: __, ...activeResult } = s.activeResult;
       const { [id]: ___, ...resultDisplay } = s.resultDisplay;
-      const { [id]: _____, ...runSources } = s.runSources;
+      const { [id]: _____, ...runInputs } = s.runInputs;
       const overlay: Overlay = s.overlay.kind === "schemaMap" && s.overlay.tab === id ? { kind: "none" } : s.overlay;
       const notebook = notebookOf(s.notebooks, id);
-      if (!notebook) return { tabs, activeResult, resultDisplay, runSources, overlay };
+      if (!notebook) return { tabs, activeResult, resultDisplay, runInputs, overlay };
       const index = notebook.cells.indexOf(id);
       const cells = notebook.cells.filter((c) => c !== id);
       if (cells.length === 0) {
         const { [notebook.id]: ____, ...notebooks } = s.notebooks;
         const wasShown = s.shown.kind === "notebook" && s.shown.id === notebook.id;
-        return { tabs, ...(wasShown ? showDatabase(notebooks, notebook.db) : { notebooks }), activeResult, resultDisplay, runSources, overlay };
+        return { tabs, ...(wasShown ? showDatabase(notebooks, notebook.db) : { notebooks }), activeResult, resultDisplay, runInputs, overlay };
       }
       const active = notebook.active === id ? (cells[Math.min(index, cells.length - 1)] ?? null) : notebook.active;
-      return { tabs, notebooks: { ...s.notebooks, [notebook.id]: { ...notebook, cells, active } }, activeResult, resultDisplay, runSources, overlay };
+      return { tabs, notebooks: { ...s.notebooks, [notebook.id]: { ...notebook, cells, active } }, activeResult, resultDisplay, runInputs, overlay };
     }),
   setActive: (id) =>
     set((s) => {
@@ -603,7 +603,7 @@ export const useWorkspace = create<WorkspaceData & WorkspaceActions>()((set, get
       const sameRun = Object.entries(s.resultDisplay[id] ?? {}).filter(([key]) => key.slice(0, key.lastIndexOf(":")) === run);
       return { resultDisplay: { ...s.resultDisplay, [id]: { ...Object.fromEntries(sameRun), [pref.key]: pref } } };
     }),
-  setRunSources: (id, sources) => set((s) => (s.tabs[id] ? { runSources: { ...s.runSources, [id]: sources } } : {})),
+  setRunInputs: (id, inputs) => set((s) => (s.tabs[id] ? { runInputs: { ...s.runInputs, [id]: inputs } } : {})),
   upsertConfig: (c) =>
     set((s) => {
       const previous = s.configs[c.id];

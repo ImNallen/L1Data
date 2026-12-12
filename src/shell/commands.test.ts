@@ -357,7 +357,7 @@ it("offers the notebook runs on a shown notebook that is not running, stale cell
     useWorkspace.getState().addTab(cell(id));
   }
   expect(offered()).toEqual(["run-all-cells", "run-from-active-cell"]);
-  useWorkspace.getState().setRunSources("b", [{ name: "a", text: "select 0" }]);
+  useWorkspace.getState().setRunInputs("b", { sources: [{ name: "a", text: "select 0" }], params: [] });
   expect(offered()).toEqual(["run-all-cells", "run-stale-cells", "run-from-active-cell"]);
   COMMANDS.find((c) => c.id === "run-all-cells")!.run();
   expect(offered()).toEqual([]);

@@ -166,10 +166,10 @@ impl Prepared {
     }
 
     /// The SQL to send and the cells it inlined, refused while a name it uses has no value.
-    pub(crate) fn executable(self) -> Result<(ExecutableScript, Vec<CellSource>), RunError> {
+    pub(crate) fn executable(self) -> Result<(ExecutableScript, Vec<CellSource>, Vec<String>), RunError> {
         match self.missing {
             Some(name) => Err(unsupported(format!("Missing value for parameter {name}."))),
-            None => Ok((self.script, self.sources)),
+            None => Ok((self.script, self.sources, self.used)),
         }
     }
 }
@@ -235,7 +235,7 @@ mod tests {
     }
 
     fn bind(text: &str, kind: DatabaseKind, pairs: &[(&str, Option<&str>)]) -> Result<ExecutableScript, RunError> {
-        prepare(text.into(), RunTarget::All, kind, &values(pairs), &[])?.executable().map(|(script, _)| script)
+        prepare(text.into(), RunTarget::All, kind, &values(pairs), &[])?.executable().map(|(script, ..)| script)
     }
 
     fn names(text: &str, kind: DatabaseKind) -> Vec<String> {

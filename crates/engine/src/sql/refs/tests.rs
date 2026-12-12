@@ -34,7 +34,7 @@ fn run_with(
     values: &params::Values,
 ) -> Result<(Vec<String>, Vec<String>), String> {
     match prepared(kind, text, pairs, values).and_then(params::Prepared::executable) {
-        Ok((script, sources)) => Ok((
+        Ok((script, sources, _)) => Ok((
             script.spans.iter().map(|s| s.text(&script.text).to_owned()).collect(),
             sources.into_iter().map(|c| c.name).collect(),
         )),
@@ -158,7 +158,7 @@ fn chains_and_diamonds_define_each_cell_once_after_the_cells_it_reads() {
 fn only_the_units_with_references_change() {
     let none = params::Values::default();
     let text = "SELECT 1;\nSELECT * FROM {{a}} x;\nSELECT 3";
-    let (expanded, sources) = prepared(PG, text, &[A], &none).unwrap().executable().unwrap();
+    let (expanded, sources, _) = prepared(PG, text, &[A], &none).unwrap().executable().unwrap();
     let units: Vec<&str> = expanded.spans.iter().map(|s| s.text(&expanded.text)).collect();
     assert_eq!(units, ["SELECT 1", "WITH \"{{a}}\" AS (\nSELECT 1 AS n\n)\nSELECT * FROM \"{{a}}\" x", "SELECT 3"]);
     assert_eq!(expanded.changed, [false, true, false]);
@@ -166,7 +166,7 @@ fn only_the_units_with_references_change() {
     assert_eq!(expanded.ranges, [range(0, 8), range(10, 31), range(33, 41)], "ranges point at the user's text");
     assert_eq!(sources, cells(&[A]));
 
-    let (same, sources) = prepared(PG, "SELECT '{{a}}'", &[], &none).unwrap().executable().unwrap();
+    let (same, sources, _) = prepared(PG, "SELECT '{{a}}'", &[], &none).unwrap().executable().unwrap();
     assert_eq!((same.text.as_str(), same.changed, sources), ("SELECT '{{a}}'", vec![false], Vec::new()));
 }
 
@@ -189,6 +189,9 @@ fn a_referenced_cell_binds_its_parameters_from_the_same_values() {
         one_with(MS, "SELECT * FROM {{a}} q", &[("a", "SELECT @x AS n")], &values),
         "WITH [{{a}}] AS (\nSELECT N'it''s' AS n\n)\nSELECT * FROM [{{a}}] q"
     );
+    let (_, _, used) =
+        prepared(PG, "SELECT * FROM {{a}} q", &[("a", "SELECT :x::int AS n")], &values).unwrap().executable().unwrap();
+    assert_eq!(used, [":x"]);
     let missing = prepared(PG, "SELECT * FROM {{a}} q", &[("a", "SELECT :y::int AS n")], &values).unwrap();
     assert!(matches!(
         missing.executable(),
