@@ -85,15 +85,13 @@ describe("a notebook run", () => {
     expect(engine.sent).toEqual([]);
   });
 
-  it("stops at the first failed cell, makes it active without expanding it, and names it", async () => {
+  it("stops at the first failed cell, makes it active, and names it", async () => {
     const engine = fakeEngine({ outcomes: { "select 1/0": "Failed" } });
     const nb = notebook("select 1", "select 2", "select 1/0", "select 4");
-    ws().setCollapsed([nb.cells[2]!], true);
     await runNotebook(nb.id, "all");
     expect(engine.texts()).toEqual(["select 1", "select 2", "select 1/0"]);
     expect(ws().toast?.text).toBe("Stopped at cell 3: division by zero");
     expect(activeId(ws())).toBe(nb.cells[2]);
-    expect(ws().tabs[nb.cells[2]!]?.collapsed).toBe(true);
   });
 
   it("stops at a cell the engine refuses", async () => {

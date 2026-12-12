@@ -320,8 +320,7 @@ textarea,
 }
 
 /* Reduced motion, painted on the root by shell/appearance.ts: menus and dialogs fade in place, transforms snap,
-   notebook cells resize at once when focus moves, the top bar's padding snaps with the side columns, a dragged
-   cell's drop line jumps between cells, and endless pulses stop, since their colour and text already carry the
+   the top bar's padding snaps with the side columns, a dragged cell's drop line jumps between cells, and endless pulses stop, since their colour and text already carry the
    state. Colour and opacity transitions stay as feedback, and spinners keep turning because they are
    the only sign that work is still running. These rules sit outside any layer so they beat Tailwind's utilities. */
 :root[data-motion="reduced"] .motion-pop[data-state="open"] {
@@ -333,8 +332,8 @@ textarea,
 :root[data-motion="reduced"] .animate-pulse {
   animation: none;
 }
-:root[data-motion="reduced"] .notebook-workspace[data-settling] :is(.notebook-editor, .notebook-results) {
-  transition: none;
+:root[data-motion="reduced"] :is(.notebook-dock-chevron, .cell-tick) {
+  transition-property: opacity;
 }
 :root[data-motion="reduced"] .notebook-drop-line {
   transition: none;
@@ -397,33 +396,70 @@ textarea,
 .database-sidebar [role="treeitem"] {
   font-size: var(--text-ui-12);
 }
-.notebook-workspace {
-  --cell-settle-duration: 180ms;
+.notebook {
+  display: flex;
+  height: 100%;
+  flex-direction: column;
+  background: var(--color-canvas);
+}
+.notebook-start {
   height: 100%;
   overflow: auto;
-  padding: 0 24px calc(32px + var(--notebook-drag-slack, 0px));
+  padding: 0 24px 32px;
   background: var(--color-canvas);
+}
+.notebook-frame {
+  --cell-gutter: 24px;
+  position: relative;
+  min-height: 0;
+  flex: 1;
+}
+/* cellWheel.ts owns the scroll position. */
+.notebook-workspace {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+}
+/* The space after the last cell lets every cell reach its resting place. On the scroller it would hold its height open. */
+.notebook-stack {
+  padding: 8px var(--cell-gutter) 100vh;
 }
 .notebook-params {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 16px;
-  margin-bottom: 8px;
+  margin: 0 24px;
   padding: 4px 10px;
   border: 1px solid var(--color-border);
   border-radius: 8px;
   background: var(--color-bg);
 }
+/* The edge is drawn over the content and the heading, so a heading held at the top is closed off by the bottom of its own
+   cell as that arrives. `clip` rounds the corners without making the cell a scroller, which would hold its heading. */
 .notebook-cell {
   --cell-edge: var(--color-border);
-  overflow: hidden;
-  border: 1px solid var(--cell-edge);
+  --dock-fade: 160ms ease-out;
+  position: relative;
+  overflow: clip;
+  padding: 1px;
   border-radius: 8px;
-  background: var(--color-bg);
+}
+.notebook-cell::after {
+  content: "";
+  position: absolute;
+  z-index: 13;
+  inset: 0;
+  border: 1px solid var(--cell-edge);
+  border-radius: inherit;
   /* A 1px arc anti-aliases to half-lit pixels on a 1x display, so the corners look cut off. Tracing it again with an outline on the border's own band fills them in and leaves the straight edges unchanged. */
   outline: 1px solid var(--cell-edge);
   outline-offset: -1px;
+  pointer-events: none;
+  transition:
+    border-color var(--dock-fade),
+    outline-color var(--dock-fade),
+    opacity var(--dock-fade);
 }
 .notebook-cell-stale {
   --cell-edge: var(--color-amber);
@@ -432,41 +468,233 @@ textarea,
   --cell-edge: var(--color-focus);
 }
 .notebook-cell-heading {
+  position: sticky;
+  z-index: 12;
+  top: 8px;
+  display: flex;
+  height: 42px;
+  align-items: center;
+  gap: 8px;
+  margin: -1px;
+  padding: 0 11px 1px;
+  border: 1px solid var(--cell-edge);
+  border-bottom: 0;
+  border-radius: 8px 8px 0 0;
+  background: var(--color-bg);
+  transition:
+    border-color var(--dock-fade),
+    border-radius var(--dock-fade),
+    background-color var(--dock-fade);
+}
+/* Closes a heading docked at the bottom, whose cell runs on out of sight. */
+.notebook-cell-heading::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border: 1px solid var(--cell-edge);
+  border-radius: 8px;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    border-color var(--dock-fade),
+    opacity var(--dock-fade);
+}
+.notebook-cell-body {
+  background: var(--color-bg);
+  transition: opacity var(--dock-fade);
+}
+/* The actions and a docked cell's last run share the heading's end, so one fades into the other without moving the title. */
+.notebook-cell-trail {
+  display: grid;
+  grid-template-columns: minmax(0, auto);
+  min-width: 0;
+  max-width: 40%;
+  align-items: center;
+  justify-items: end;
+}
+.notebook-cell-trail > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+.notebook-cell-trail > .notebook-docked-only {
+  max-width: 100%;
+}
+.notebook-cell-actions {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 40px;
-  padding: 4px 10px;
 }
-.notebook-cell[data-dragging] {
-  opacity: 0.45;
+.notebook-cell-actions,
+.notebook-docked-only {
+  transition:
+    opacity var(--dock-fade),
+    visibility var(--dock-fade);
 }
-.notebook-cell-grip {
-  display: grid;
-  place-items: center;
-  margin: -2px -4px;
-  padding: 2px 4px;
-  border-radius: 4px;
-  color: var(--color-muted);
-  cursor: grab;
-  touch-action: none;
-}
-.notebook-cell-grip > * {
-  grid-area: 1 / 1;
-  transition: opacity 120ms ease-out;
-}
-.notebook-cell-grip > svg,
-.notebook-cell-grip:is(:hover, [data-dragging]) > span {
+.notebook-cell:not([data-docked]) .notebook-docked-only,
+.notebook-cell[data-docked] .notebook-cell-actions {
   opacity: 0;
+  visibility: hidden;
 }
-.notebook-cell-grip:is(:hover, [data-dragging]) {
-  background: var(--color-hover);
+/* The chevron opens a space before the number, so the title slides over rather than jumping. */
+.notebook-dock-chevron {
+  width: 0;
+  margin-right: -8px;
+  opacity: 0;
+  transition:
+    width var(--dock-fade),
+    margin-right var(--dock-fade),
+    opacity var(--dock-fade);
 }
-.notebook-cell-grip:is(:hover, [data-dragging]) > svg {
+.notebook-cell[data-docked] .notebook-dock-chevron {
+  width: 14px;
+  margin-right: 0;
   opacity: 1;
 }
-.notebook-cell-grip[data-dragging] {
+.notebook-cell[data-docked="above"] .notebook-dock-chevron {
+  rotate: 180deg;
+}
+.notebook-cell[data-docked] .notebook-cell-heading {
+  cursor: pointer;
+}
+.notebook-cell[data-docked] .notebook-cell-heading:hover {
+  background: var(--color-hover);
+}
+/* Only its heading shows at the bottom, so it closes into a pill. As the cell rises, the rest of it fades in. */
+.notebook-cell[data-docked="below"] .notebook-cell-heading {
+  border-radius: 8px;
+}
+.notebook-cell[data-docked="below"] .notebook-cell-heading::after {
+  opacity: 1;
+}
+.notebook-cell[data-docked="below"]::after,
+.notebook-cell[data-docked="below"] .notebook-cell-body {
+  opacity: 0;
+}
+/* The notebook's inset at each end, which covers what passes behind a docked heading and draws the edges of the cells
+   beyond it. */
+.cell-edges {
+  position: absolute;
+  z-index: 14;
+  right: var(--cell-gutter);
+  left: var(--cell-gutter);
+  display: flex;
+  height: 8px;
+  align-items: center;
+  background: var(--color-canvas);
+  pointer-events: none;
+}
+.cell-edges-above {
+  top: 0;
+  flex-direction: column-reverse;
+}
+.cell-edges-below {
+  bottom: 0;
+  flex-direction: column;
+}
+.cell-edges > span {
+  width: calc(100% - 20px);
+  height: 4px;
+  flex-shrink: 0;
+  border: 1px solid var(--color-control);
+  background: var(--color-bg);
+  opacity: 0;
+  transition: opacity 160ms ease-out;
+}
+.cell-edges > span + span {
+  width: calc(100% - 40px);
+}
+.cell-edges:not([data-count="0"]) > span:first-child {
+  opacity: 1;
+}
+.cell-edges[data-count="2"] > span + span {
+  opacity: 0.6;
+}
+.cell-edges-above > span {
+  border-bottom: 0;
+  border-radius: 4px 4px 0 0;
+}
+.cell-edges-below > span {
+  border-top: 0;
+  border-radius: 0 0 4px 4px;
+}
+.cell-rail {
+  position: absolute;
+  z-index: 15;
+  top: 50%;
+  right: calc((var(--cell-gutter) - 16px) / 2);
+  display: flex;
+  width: 16px;
+  max-height: calc(100% - 32px);
+  flex-direction: column;
+  translate: 0 -50%;
+}
+.cell-tick {
+  display: grid;
+  min-height: 4px;
+  flex: 0 1 16px;
+  place-items: center;
+  transition:
+    flex-basis 160ms ease-out,
+    min-height 160ms ease-out;
+}
+.cell-tick::before {
+  content: "";
+  width: 3px;
+  height: calc(100% - 6px);
+  min-height: 2px;
+  border-radius: 1.5px;
+  background: var(--color-faint);
+  transition: background-color 120ms ease-out;
+}
+.cell-tick:hover::before {
+  background: var(--color-muted);
+}
+.cell-tick[data-state="stale"]::before {
+  background: var(--color-amber);
+}
+.cell-tick[data-state="failed"]::before {
+  background: var(--color-danger);
+}
+.cell-tick[data-active="true"] {
+  min-height: 12px;
+  flex-basis: 32px;
+}
+.cell-tick[data-active="true"]::before {
+  background: var(--color-run);
+}
+.cell-list {
+  z-index: 50;
+  display: flex;
+  width: 276px;
+  max-height: min(420px, 70vh);
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--color-control);
+  border-radius: 10px;
+  background: var(--color-raised);
+  box-shadow: var(--shadow-float);
+}
+.cell-list-row {
+  display: flex;
+  height: 30px;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: var(--color-fg);
+  font-size: var(--text-ui-12);
+  text-align: left;
+  touch-action: none;
+}
+.cell-list-row:hover {
+  background: var(--color-hover);
+}
+.cell-list-row[data-dragging] {
   cursor: grabbing;
+  opacity: 0.45;
 }
 .notebook-drag-ghost {
   position: fixed;
@@ -526,9 +754,6 @@ textarea,
 }
 .notebook-results {
   overflow: hidden;
-}
-.notebook-workspace[data-settling] :is(.notebook-editor, .notebook-results) {
-  transition: height var(--cell-settle-duration) ease-out;
 }
 .notebook-results [data-testid="cursor-position"] {
   display: none;
@@ -698,8 +923,11 @@ textarea,
   background: color-mix(in srgb, var(--color-bg) 60%, var(--color-canvas));
 }
 @media (max-width: 1100px) {
-  .notebook-workspace {
-    padding-inline: 16px;
+  .notebook-frame {
+    --cell-gutter: 16px;
+  }
+  .notebook-params {
+    margin-inline: 16px;
   }
   .workspace-context [data-testid="environment-marker"] {
     max-width: 68px;

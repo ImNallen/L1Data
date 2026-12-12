@@ -213,7 +213,7 @@ describe("workspace snapshot", () => {
     },
   };
   const tabs: Tab[] = [
-    { id: "a", title: "Untitled-2.sql", console: { db: { connectionId: "c", database: "reporting" }, mode: "Manual" }, table: null, collapsed: true },
+    { id: "a", title: "Untitled-2.sql", console: { db: { connectionId: "c", database: "reporting" }, mode: "Manual" }, table: null },
     {
       id: "b",
       title: "orders",
@@ -240,7 +240,7 @@ describe("workspace snapshot", () => {
     },
   };
 
-  it("round-trips every tab's text, mode, and collapse, and a table tab's binding", () => {
+  it("round-trips every tab's text and mode, and a table tab's binding", () => {
     const snap = workspaceSnapshot(state, { textOf: (id) => `-- text of ${id}`, isNotebookDirty: () => false });
     expect(snap.tabs).toEqual([
       {
@@ -265,7 +265,7 @@ describe("workspace snapshot", () => {
         console: { connectionId: "c", database: "reporting", schema: null, mode: "Manual" },
         table: null,
         file: null,
-        collapsed: true,
+        collapsed: false,
         map: null,
       },
     ]);

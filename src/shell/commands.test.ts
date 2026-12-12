@@ -2,14 +2,14 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, expect, it, vi } from "vitest";
 import { dropEditor, seedEditor } from "../features/editor/editorStates";
 import { setCell, useTableEdits } from "../state/tableEdits";
-import { allCells, ask, EMPTY_QUERY, shownNotebook, useWorkspace } from "../state/workspace";
+import { activeId, allCells, ask, EMPTY_QUERY, shownNotebook, useWorkspace } from "../state/workspace";
 import { cellsState } from "../testing/notebooks";
 import { shopCatalog } from "../testing/shopCatalog";
 import { idleConsole, tableRun } from "../testing/tableRun";
 import { buildCatalogView, useCatalog } from "../state/catalog";
 import { dbKey } from "../state/dbKey";
 import { useLive } from "../state/live";
-import { COMMANDS, START_COMMANDS, commandAvailable, commandForKey, commandLabel, handleGlobalKey, openCommandPalette, type Command } from "./commands";
+import { COMMANDS, START_COMMANDS, commandAvailable, commandForKey, commandLabel, handleGlobalKey, openCommandPalette } from "./commands";
 
 type Mods = Partial<Record<"metaKey" | "ctrlKey" | "shiftKey" | "altKey", boolean>>;
 const chord = (key: string, mods: Mods) => ({ key, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, ...mods });
@@ -291,21 +291,37 @@ it("starts the notebook of a database that has none from ⌘T, labelled New note
   expect(commandLabel(newQuery)).toBe("New query tab");
 });
 
-it("collapses or expands the active cell, labelled for its state, and collapses every other cell of the notebook", () => {
+it("goes to the next and previous cells on ⌃Tab and ⌃⇧Tab, and stops at the notebook's ends", () => {
+  vi.stubGlobal("window", { crypto });
   const db = { connectionId: "c", database: "shop" };
   const cell = (id: string) => ({ id, title: id, console: { db, mode: "AutoCommit" as const }, table: null });
-  useWorkspace.setState(cellsState(["a", "b", "c"].map(cell), "b"));
-  const [toggle, others] = ["collapse-cell", "collapse-other-cells"].map((id) => COMMANDS.find((c) => c.id === id)!) as [Command, Command];
-  const collapsed = () => ["a", "b", "c"].map((id) => useWorkspace.getState().tabs[id]?.collapsed ?? false);
-  expect([commandLabel(toggle), commandLabel(others)]).toEqual(["Collapse cell", "Collapse other cells"]);
-  toggle.run();
-  expect([collapsed(), commandLabel(toggle)]).toEqual([[false, true, false], "Expand cell"]);
-  others.run();
-  expect(collapsed()).toEqual([true, true, true]);
-  toggle.run();
-  expect([collapsed(), commandLabel(toggle)]).toEqual([[true, false, true], "Collapse cell"]);
-  useWorkspace.setState(cellsState([cell("solo")]));
-  expect([commandAvailable(toggle), commandAvailable(others)]).toEqual([true, false]);
+  useWorkspace.setState(cellsState(["a", "b"].map(cell), "a"));
+  for (const id of ["a", "b"]) seedEditor(id, "select 1");
+  const visited = [false, false, true, true].map((shiftKey) => {
+    const { prevented } = keydown("Tab", { ctrlKey: true, shiftKey }, false);
+    return [activeId(useWorkspace.getState()), prevented];
+  });
+  expect(visited).toEqual([
+    ["b", true],
+    ["b", true],
+    ["a", true],
+    ["a", true],
+  ]);
+  expect([press("Tab", { ctrlKey: true })?.id, pressOff("Tab", { ctrlKey: true, shiftKey: true })?.id]).toEqual(["next-cell", "previous-cell"]);
+  expect([press("Tab"), press("Tab", {}), press("Tab", { shiftKey: true }), press("t", { ctrlKey: true })]).toEqual([
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+  ]);
+});
+
+it("keeps the cells still under a dialog", () => {
+  const db = { connectionId: "c", database: "shop" };
+  const cell = (id: string) => ({ id, title: id, console: { db, mode: "AutoCommit" as const }, table: null });
+  useWorkspace.setState(cellsState(["a", "b"].map(cell), "a"));
+  useWorkspace.getState().open({ kind: "navigation" });
+  expect(commandAvailable(press("Tab", { ctrlKey: true })!)).toBe(false);
 });
 
 it("moves the active cell up and down from the command panel, and offers neither move past the notebook's ends", () => {

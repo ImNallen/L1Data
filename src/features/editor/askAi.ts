@@ -100,7 +100,6 @@ function valid(capture: AskCapture): boolean {
   const tab = activeQueryTab(workspace());
   return (
     tab?.id === capture.tabId &&
-    !tab.collapsed &&
     docOf(capture.tabId) === capture.doc &&
     sameDb(tab.console.db, capture.db) &&
     (tab.console.schema ?? null) === capture.schema &&
@@ -157,7 +156,7 @@ export function openAskAi(): void {
   }
   discardAsk();
   const tab = activeQueryTab(workspace());
-  if (!tab || tab.collapsed) return;
+  if (!tab) return;
   const selectedChat = workspace().layout.assistantChat;
   const options = selectedChat ? (useLive.getState().chats[selectedChat]?.options ?? null) : null;
   const capture: AskCapture = {

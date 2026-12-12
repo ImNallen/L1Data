@@ -3,6 +3,7 @@ import { isBrowsing, openSqlTab, submitEdits } from "../features/editor/runActio
 import { saveActiveQuery } from "../features/saved/savedActions";
 import { openNavigation } from "../features/navigation/navigationActions";
 import { openNotebookSwitcher } from "../features/notebooks/notebookActions";
+import { goToCell } from "../features/notebooks/cellNavigation";
 import { staleReason } from "../features/notebooks/cellReferences";
 import { openNotebookFiles, saveNotebook, type SaveMode } from "../features/notebooks/notebookFiles";
 import { notebookRunning, runNotebook } from "../features/notebooks/notebookRun";
@@ -22,6 +23,8 @@ export type Command = {
   label: string;
   key?: string;
   shift?: boolean;
+  /** Takes Ctrl on every platform, where other commands take ⌘ on macOS. */
+  ctrl?: true;
   available?: () => boolean;
   labelForContext?: () => string;
   palette?: false;
@@ -162,46 +165,38 @@ export const SAVE_QUERY: Command = {
   run: () => void saveActiveQuery(),
 };
 
-const COLLAPSE_CELL: Command = {
-  id: "collapse-cell",
-  group: "Query",
-  label: "Collapse cell",
-  labelForContext: () => (activeTab(ws())?.collapsed ? "Expand cell" : "Collapse cell"),
-  available: hasWorkspaceTab,
-  run: () => {
-    const tab = activeTab(ws());
-    if (tab) ws().setCollapsed([tab.id], !tab.collapsed);
-  },
+/** The active cell's neighbor `step` away, with the notebook's cells. */
+const neighborCell = (step: -1 | 1) => {
+  const id = activeId(ws());
+  const cells = shownNotebook(ws())?.cells ?? [];
+  const neighbor = id ? adjacentCell(cells, id, step) : undefined;
+  return id && neighbor ? { id, neighbor, index: cells.indexOf(neighbor) } : undefined;
 };
 
-const COLLAPSE_OTHERS: Command = {
-  id: "collapse-other-cells",
+const goToNeighbor = (step: -1 | 1): Command => ({
+  id: step < 0 ? "previous-cell" : "next-cell",
   group: "Query",
-  label: "Collapse other cells",
-  available: () => hasWorkspaceTab() && (shownNotebook(ws())?.cells.length ?? 0) > 1,
+  label: step < 0 ? "Previous cell" : "Next cell",
+  key: "tab",
+  ctrl: true,
+  ...(step < 0 && { shift: true }),
+  available: () => hasWorkspaceTab() && ["none", "commands"].includes(ws().overlay.kind) && neighborCell(step) !== undefined,
   run: () => {
-    const active = activeId(ws());
-    ws().setCollapsed(shownNotebook(ws())?.cells.filter((id) => id !== active) ?? [], true);
+    const to = neighborCell(step);
+    if (to) goToCell(to.neighbor);
   },
-};
+});
 
-const moveActiveCell = (step: -1 | 1): Command => {
-  const target = () => {
-    const id = activeId(ws());
-    const cells = shownNotebook(ws())?.cells ?? [];
-    return id && adjacentCell(cells, id, step) ? { id, index: cells.indexOf(id) + step } : undefined;
-  };
-  return {
-    id: step < 0 ? "move-cell-up" : "move-cell-down",
-    group: "Query",
-    label: step < 0 ? "Move cell up" : "Move cell down",
-    available: () => hasWorkspaceTab() && target() !== undefined,
-    run: () => {
-      const to = target();
-      if (to) ws().moveCell(to.id, to.index);
-    },
-  };
-};
+const moveActiveCell = (step: -1 | 1): Command => ({
+  id: step < 0 ? "move-cell-up" : "move-cell-down",
+  group: "Query",
+  label: step < 0 ? "Move cell up" : "Move cell down",
+  available: () => hasWorkspaceTab() && neighborCell(step) !== undefined,
+  run: () => {
+    const to = neighborCell(step);
+    if (to) ws().moveCell(to.id, to.index);
+  },
+});
 
 const runCells = (id: string, label: string, scope: RunScope, offered: (notebook: Notebook) => boolean): Command => ({
   id,
@@ -219,8 +214,8 @@ const runCells = (id: string, label: string, scope: RunScope, offered: (notebook
 
 export const COMMANDS: Command[] = [
   ...START_COMMANDS,
-  COLLAPSE_CELL,
-  COLLAPSE_OTHERS,
+  goToNeighbor(1),
+  goToNeighbor(-1),
   {
     id: "reset-panels",
     group: "Workspace",
@@ -242,7 +237,7 @@ export const COMMANDS: Command[] = [
     available: () => {
       const state = ws();
       const tab = activeQueryTab(state);
-      return state.screen.kind === "workspace" && (state.overlay.kind === "none" || state.overlay.kind === "commands") && tab !== undefined && !tab.collapsed;
+      return state.screen.kind === "workspace" && (state.overlay.kind === "none" || state.overlay.kind === "commands") && tab !== undefined;
     },
     run: openAskAi,
   },
@@ -255,12 +250,14 @@ export const COMMANDS: Command[] = [
 export const commandLabel = (command: Command): string => command.labelForContext?.() ?? command.label;
 export const commandAvailable = (command: Command): boolean => command.available?.() ?? true;
 
-/** On macOS a command takes ⌘ alone, because the editor owns the Ctrl chords there (Ctrl-T transposes, Ctrl-P moves up). */
+/**
+ * On macOS a command takes ⌘ alone, because the editor owns the Ctrl chords there (Ctrl-T transposes, Ctrl-P moves up).
+ * A `ctrl` command is the exception, since macOS keeps ⌘Tab for itself.
+ */
 export function commandForKey(e: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "shiftKey" | "altKey">, mac = MAC): Command | undefined {
-  const mod = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-  if (!mod || e.altKey) return undefined;
+  if (e.metaKey === e.ctrlKey || e.altKey) return undefined;
   const key = e.key.toLowerCase();
-  return COMMANDS.find((c) => c.key === key && !!c.shift === e.shiftKey);
+  return COMMANDS.find((c) => c.key === key && !!c.shift === e.shiftKey && (mac && !c.ctrl ? e.metaKey : e.ctrlKey));
 }
 
 /**
@@ -277,5 +274,7 @@ export function handleGlobalKey(e: KeyboardEvent): void {
 
 export function shortcutLabel(c: Command): string {
   if (!c.key) return "";
-  return MAC ? `⌘${c.shift ? "⇧" : ""}${c.key.toUpperCase()}` : `Ctrl+${c.shift ? "Shift+" : ""}${c.key.toUpperCase()}`;
+  const key = c.key.length === 1 ? c.key.toUpperCase() : c.key[0]!.toUpperCase() + c.key.slice(1);
+  if (!MAC) return `Ctrl+${c.shift ? "Shift+" : ""}${key}`;
+  return `${c.ctrl ? "⌃" : "⌘"}${c.shift ? "⇧" : ""}${key}`;
 }
