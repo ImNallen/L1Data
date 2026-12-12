@@ -2498,6 +2498,13 @@ async fn relation_detail_reads_orders() {
 
     let detail = h.engine.relation_detail(h.db(), orders.oid).await.unwrap();
     assert_eq!((detail.oid, detail.catalog_version), (orders.oid, catalog.version));
+    let addresses = catalog.relation("public", "addresses").unwrap();
+    let address_detail = h.engine.relation_detail(h.db(), addresses.oid).await.unwrap();
+    let fk = address_detail.referenced_by.iter().find(|k| k.schema == "public" && k.table == "orders").unwrap();
+    assert_eq!(
+        fk.columns.iter().map(|p| (p.source.as_str(), p.target.as_str())).collect::<Vec<_>>(),
+        [("customer_id", "customer_id"), ("ship_address_id", "id")]
+    );
     let expr = |sql: &str| DefaultValue::Expr { sql: sql.into() };
     let mut defaults: Vec<(&str, DefaultValue)> =
         detail.defaults.iter().map(|d| (d.column.as_str(), d.value.clone())).collect();

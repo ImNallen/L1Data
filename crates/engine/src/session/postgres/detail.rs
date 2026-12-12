@@ -1,14 +1,12 @@
 use tokio_postgres::Client;
 
 use crate::model::{
-    ColumnDefault, DatabaseRef, DefaultValue, FkAction, IndexInfo, KeyInfo, KeyKind, RelationDetail, TriggerEvent,
-    TriggerImplementation, TriggerInfo, TriggerTiming,
+    ColumnDefault, DatabaseRef, DefaultValue, FkAction, IncomingKey, IndexInfo, KeyInfo, KeyKind, MapColumnPair,
+    RelationDetail, TriggerEvent, TriggerImplementation, TriggerInfo, TriggerTiming,
 };
 use crate::script::postgres::{group_end, top_level};
 
-/// Reads one relation's defaults, keys, indexes, and triggers. Every query is an index lookup on
-/// the relation's OID, so the cost does not grow with the size of the database. `None` when the
-/// OID names no relation.
+/// Reads one relation's details. `None` when the OID names no relation.
 pub async fn load(
     client: &Client,
     db: DatabaseRef,
@@ -16,7 +14,7 @@ pub async fn load(
     catalog_version: u64,
 ) -> Result<Option<RelationDetail>, tokio_postgres::Error> {
     let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&oid];
-    let (exists, defaults, keys, indexes, triggers) = tokio::try_join!(
+    let (exists, defaults, keys, incoming, indexes, triggers) = tokio::try_join!(
         client.query_opt("SELECT 1 FROM pg_class WHERE oid = $1", params),
         client.query(
             "SELECT a.attname, a.attidentity::text, a.attgenerated::text, pg_get_expr(d.adbin, d.adrelid)
@@ -39,6 +37,19 @@ pub async fn load(
                -- A foreign key into a partitioned table also gets one clone per referenced partition.
                AND NOT EXISTS (SELECT 1 FROM pg_constraint p WHERE p.oid = k.conparentid AND p.conrelid = k.conrelid)
              ORDER BY position(k.contype IN 'pfuc'), k.conname",
+            params,
+        ),
+        client.query(
+            "SELECT k.conname, ns.nspname, c.relname,
+                    array_agg(src.attname::text ORDER BY p.i), array_agg(dst.attname::text ORDER BY p.i)
+             FROM pg_constraint k
+             JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace ns ON ns.oid = c.relnamespace
+             CROSS JOIN LATERAL unnest(k.conkey, k.confkey) WITH ORDINALITY p(s, t, i)
+             JOIN pg_attribute src ON src.attrelid = k.conrelid AND src.attnum = p.s
+             JOIN pg_attribute dst ON dst.attrelid = k.confrelid AND dst.attnum = p.t
+             WHERE k.contype = 'f' AND k.confrelid = $1 AND k.conparentid = 0
+             GROUP BY k.oid, k.conname, ns.nspname, c.relname
+             ORDER BY ns.nspname, c.relname, k.conname",
             params,
         ),
         client.query(
@@ -120,7 +131,21 @@ pub async fn load(
         })
         .collect();
 
-    Ok(Some(RelationDetail { db, oid, catalog_version, defaults, keys, indexes, triggers }))
+    let referenced_by = incoming
+        .iter()
+        .map(|r| IncomingKey {
+            name: r.get(0),
+            schema: r.get(1),
+            table: r.get(2),
+            columns: r
+                .get::<_, Vec<String>>(3)
+                .into_iter()
+                .zip(r.get::<_, Vec<String>>(4))
+                .map(|(source, target)| MapColumnPair { source, target })
+                .collect(),
+        })
+        .collect();
+    Ok(Some(RelationDetail { db, oid, catalog_version, defaults, keys, referenced_by, indexes, triggers }))
 }
 
 /// From `pg_attribute.attidentity`, `pg_attribute.attgenerated`, and the `pg_attrdef` expression.

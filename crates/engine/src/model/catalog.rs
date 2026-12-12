@@ -187,10 +187,20 @@ pub struct RelationDetail {
     pub defaults: Vec<ColumnDefault>,
     /// Primary, then foreign, unique, and check, each by name.
     pub keys: Vec<KeyInfo>,
+    pub referenced_by: Vec<IncomingKey>,
     /// Primary, then unique, then the rest, each by name.
     pub indexes: Vec<IndexInfo>,
     /// By name.
     pub triggers: Vec<TriggerInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct IncomingKey {
+    pub name: String,
+    pub schema: String,
+    pub table: String,
+    pub columns: Vec<MapColumnPair>,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]

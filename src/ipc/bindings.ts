@@ -1046,6 +1046,13 @@ export type ImportTarget = {
 	oid: number,
 };
 
+export type IncomingKey = {
+	name: string,
+	schema: string,
+	table: string,
+	columns: MapColumnPair[],
+};
+
 export type IndexInfo = {
 	name: string,
 	/**  `pg_am.amname`: btree, hash, gin, gist, brin. */
@@ -1453,6 +1460,7 @@ export type RelationDetail = {
 	defaults: ColumnDefault[],
 	/**  Primary, then foreign, unique, and check, each by name. */
 	keys: KeyInfo[],
+	referencedBy: IncomingKey[],
 	/**  Primary, then unique, then the rest, each by name. */
 	indexes: IndexInfo[],
 	/**  By name. */

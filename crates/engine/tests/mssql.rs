@@ -408,6 +408,13 @@ async fn catalogs_details_browse_counts_and_exact_text_use_sql_server() {
     assert!(detail.keys.iter().any(|k| matches!(k.kind, KeyKind::Check { .. })));
     assert!(detail.defaults.iter().any(|d| d.column == "status"));
     assert!(detail.indexes.iter().any(|i| i.name == "IX_orders_customer"));
+    let customers = catalog.relation("dbo", "customers").unwrap();
+    let parent = h.engine.relation_detail(h.db(), customers.oid).await.unwrap();
+    let fk = parent.referenced_by.iter().find(|k| k.schema == "dbo" && k.table == "orders").unwrap();
+    assert_eq!(
+        fk.columns.iter().map(|p| (p.source.as_str(), p.target.as_str())).collect::<Vec<_>>(),
+        [("customer_id", "id")]
+    );
     let request =
         RunRequest::TablePage { schema: "lab".into(), table: "type_zoo".into(), page: 0, query: TableQuery::default() };
     let accepted = h.engine.console_run(h.tab, request, None).await.unwrap();

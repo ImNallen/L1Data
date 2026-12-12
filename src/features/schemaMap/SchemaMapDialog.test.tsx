@@ -41,6 +41,7 @@ const ORDERS_DETAIL: RelationDetail = {
     { name: "orders_pkey", method: "btree", unique: true, primary: true, valid: true, keys: "(id)", predicate: null },
     { name: "orders_customer_idx", method: "btree", unique: false, primary: false, valid: true, keys: "(customer_id, created_at DESC)", predicate: null },
   ],
+  referencedBy: [],
   triggers: [],
 };
 

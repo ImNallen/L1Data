@@ -208,6 +208,7 @@ const ordersDetail = (oid: number, extraKeys: RelationDetail["keys"]): RelationD
     ...extraKeys,
   ],
   indexes: [],
+  referencedBy: [{ name: "items_order", schema: "sales", table: "items", columns: [{ source: "order_id", target: "id" }] }],
   triggers: [],
 });
 
@@ -353,6 +354,15 @@ async function followFrom(user: ReturnType<typeof userEvent.setup>, cell: HTMLEl
   await user.pointer({ keys: "[MouseRight]", target: cell });
   await user.click(await screen.findByTestId(`grid-menu-follow-${key}`));
 }
+
+it("opens the rows that reference the selected primary key even when the result omits outgoing keys", async () => {
+  const user = userEvent.setup();
+  const meta = queryResult([["17"]], { columns: [{ name: "order", attnum: 1 }] });
+  render(<ResultGrid meta={meta} done query={null} editing={null} />);
+  await user.pointer({ keys: "[MouseRight]", target: await screen.findByText("17") });
+  await user.click(await screen.findByRole("menuitem", { name: "Show referencing rows in sales.items" }));
+  await vi.waitFor(() => expect(lastOpened("items")).toEqual([{ column: "order_id", op: "Eq", value: "17" }]));
+});
 
 it("follows a key from a SQL Server table page, whose columns carry their table column", async () => {
   const user = userEvent.setup();
