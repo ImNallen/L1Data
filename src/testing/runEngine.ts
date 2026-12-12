@@ -1,5 +1,5 @@
 import { mockIPC } from "@tauri-apps/api/mocks";
-import type { ConsoleState, RunError, RunOutcome, RunRequest, TabId, WriteConfirmation } from "../ipc/bindings";
+import type { ConsoleState, RunError, ParamValue, RunOutcome, RunRequest, TabId, WriteConfirmation } from "../ipc/bindings";
 import { useLive } from "../state/live";
 
 export const RUN_DB = { connectionId: "prod", database: "shop" };
@@ -14,7 +14,7 @@ const asks = (text: string, digest = `ok:${text}`): WriteConfirmation => ({
   onProduction: true,
 });
 
-type Sent = { tabId: TabId; text: string; confirmed: string | null };
+type Sent = { params: ParamValue[]; tabId: TabId; text: string; confirmed: string | null };
 
 /**
  * The engine as the runner sees it. A run's outcome comes from `outcomes` by cell text, Ok by default; "hold" keeps it
@@ -72,7 +72,7 @@ export function fakeEngine(opts: { writes?: string[]; outcomes?: Record<string, 
         checked.push(request.text);
         return opts.writes?.includes(request.text) ? asks(request.text) : null;
       case "console_run": {
-        sent.push({ tabId, text: request.text, confirmed });
+        sent.push({ params: request.params, tabId, text: request.text, confirmed });
         const refusal = opts.refuse?.[request.text];
         if (refusal) return Promise.reject(refusal);
         if (opts.writes?.includes(request.text) && confirmed !== `ok:${request.text}`)
@@ -84,7 +84,7 @@ export function fakeEngine(opts: { writes?: string[]; outcomes?: Record<string, 
           if (outcome === "hold") held.set(tabId, id);
           else finish(tabId, id, outcome);
         }, 0);
-        return { runId: id, statements: [], sources: [] };
+        return { runId: id, statements: [], sources: [], usedParams: request.text.includes(":x") ? [":x"] : [] };
       }
       case "console_cancel": {
         cancelled.push(tabId);

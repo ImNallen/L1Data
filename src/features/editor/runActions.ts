@@ -5,6 +5,7 @@ import {
   type ConsoleConfig,
   type DatabaseRef,
   type DatabaseKind,
+  type ParamValue,
   type ResultRef,
   type RunAccepted,
   type RunError,
@@ -261,8 +262,9 @@ async function runTab(tabId: TabId, target?: PageTarget, script?: RunTarget, mod
     if (!notebook) return;
     const db = destination.db;
     const description = db ? `${ws().configs[db.connectionId]?.name ?? db.connectionId} / ${db.database}` : "";
-    if (!(await resolveParams(notebook.id, discovered.data, description, valid)) || !valid()) return;
-    request = scriptRequest(tabId, text, runTarget, mode);
+    const params = await resolveParams(notebook, discovered.data, description, valid);
+    if (!params || !valid()) return;
+    request = scriptRequest(tabId, text, runTarget, mode, params);
   }
 
   const result = await sendRun(tab, request, null, valid);
@@ -275,15 +277,15 @@ async function runTab(tabId: TabId, target?: PageTarget, script?: RunTarget, mod
 /** What became of one send. `dropped`: nothing ran, because the user said no or `valid` failed. */
 export type Sent = { kind: "accepted"; run: RunAccepted } | { kind: "refused"; error: RunError } | { kind: "dropped" };
 
-export function scriptRequest(tabId: TabId, text: string, target: RunTarget, mode: RunMode): RunRequest {
-  return { kind: "script", text, target, mode, params: notebookOf(ws().notebooks, tabId)?.params ?? [], cells: notebookSources(tabId) };
+export function scriptRequest(tabId: TabId, text: string, target: RunTarget, mode: RunMode, params: ParamValue[]): RunRequest {
+  return { kind: "script", text, target, mode, params, cells: notebookSources(tabId) };
 }
 
 /** Runs the whole cell, as a notebook run does: no prompt and no focus checks. */
-export async function runCell(id: TabId, digest: WriteDigest | null, valid: () => boolean): Promise<Sent> {
+export async function runCell(id: TabId, params: ParamValue[], digest: WriteDigest | null, valid: () => boolean): Promise<Sent> {
   const tab = ws().tabs[id];
   if (!isSqlTab(tab) || !(await ensureConsole(tab)) || !valid()) return { kind: "dropped" };
-  const request = scriptRequest(id, textOf(id), { kind: "all" }, "Run");
+  const request = scriptRequest(id, textOf(id), { kind: "all" }, "Run", params);
   return sendRun(tab, request, digest, () => valid() && ws().tabs[id]?.console === tab.console);
 }
 
@@ -304,9 +306,12 @@ async function sendRun(tab: Tab, request: RunRequest, digest: WriteDigest | null
   if (request.kind === "script") {
     sent.set(tab.id, { runId: res.data.runId, text: request.text });
     scripts.set(tab.id, { runId: res.data.runId, request });
-    ws().setRunSources(tab.id, res.data.sources);
+    const used = new Set(res.data.usedParams);
+    ws().setRunInputs(tab.id, { sources: res.data.sources, params: request.params.filter((p) => used.has(p.name)) });
     if (textOf(tab.id) === request.text) flashRanges(tab.id, res.data.statements);
     showRunErrors(useLive.getState());
+  } else {
+    ws().setRunInputs(tab.id, { sources: [], params: [] });
   }
   return { kind: "accepted", run: res.data };
 }

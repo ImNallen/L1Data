@@ -15,7 +15,15 @@ export function recordedTitle(title: string | null, { table, map }: Pick<CellMet
 export function cellMeta(tab: Tab, unknown: MetaPair[] = []): CellMeta {
   const table = tab.table && { schema: tab.table.schema, table: tab.table.table };
   const map = tab.map ? { columns: tab.map.columns } : null;
-  return { title: recordedTitle(tab.title, { table, map }), schema: tab.console.schema ?? null, table, manual: tab.console.mode === "Manual", map, unknown };
+  return {
+    title: recordedTitle(tab.title, { table, map }),
+    schema: tab.console.schema ?? null,
+    table,
+    manual: tab.console.mode === "Manual",
+    map,
+    charts: tab.charts ?? [],
+    unknown,
+  };
 }
 
 /** Keys this build does not read never change here, so they are left out. */
@@ -27,6 +35,7 @@ export function metaKey(meta: CellMeta): string {
     meta.table?.table ?? null,
     meta.manual,
     meta.map?.columns ?? null,
+    (meta.charts ?? []).map(({ index, kind, x, y, visible }) => [index, kind, x, y, visible]),
   ]);
 }
 

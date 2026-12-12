@@ -297,6 +297,7 @@ pub struct RunAccepted {
     pub statements: Vec<DocRange>,
     /// Each cell the run inlined for a reference, directly or through another cell, once, with the text it used.
     pub sources: Vec<CellSource>,
+    pub used_params: Vec<String>,
 }
 
 /// A notebook cell by title, as `{{title}}` names it.

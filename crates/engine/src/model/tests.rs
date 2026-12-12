@@ -66,7 +66,7 @@ fn a_tab_round_trips_its_text_mode_and_table() {
         "id": TAB, "title": "orders", "text": "select * from orders",
         "console": { "connectionId": CONN, "database": "shop", "schema": null, "mode": "Manual" },
         "table": { "schema": "public", "table": "orders", "page": 1, "query": { "orderBy": "", "filters": [], "where": "total > 0" } },
-        "file": null, "collapsed": false, "map": null
+        "file": null, "collapsed": false, "map": null, "charts": [{"index":0,"kind":"Bar","x":null,"y":"total","visible":true}]
     });
     let tab: TabSnapshot = serde_json::from_value(value.clone()).unwrap();
     assert_eq!((tab.text.as_deref(), tab.console.mode), (Some("select * from orders"), TxnMode::Manual));
@@ -76,7 +76,7 @@ fn a_tab_round_trips_its_text_mode_and_table() {
     let plain = json!({
         "id": TAB, "title": "Untitled-1.sql", "text": "",
         "console": { "connectionId": null, "database": null, "schema": null, "mode": "AutoCommit" }, "table": null, "file": null,
-        "collapsed": true, "map": null
+        "collapsed": true, "map": null, "charts": []
     });
     let tab: TabSnapshot = serde_json::from_value(plain.clone()).unwrap();
     assert_eq!(serde_json::to_value(&tab).unwrap(), plain);
@@ -117,6 +117,7 @@ fn a_file_tab_round_trips() {
     let mut written = value;
     written["collapsed"] = json!(false);
     written["map"] = json!(null);
+    written["charts"] = json!([]);
     assert_eq!(serde_json::to_value(&tab).unwrap(), written);
 }
 
@@ -126,9 +127,19 @@ fn a_tab_saved_before_collapse_loads_expanded_and_a_collapsed_tab_round_trips() 
     let mut value = file_tab(json!(null));
     value["collapsed"] = json!(true);
     value["map"] = json!(null);
+    value["charts"] = json!([]);
     let tab: TabSnapshot = serde_json::from_value(value.clone()).unwrap();
     assert!(tab.collapsed);
     assert_eq!(serde_json::to_value(&tab).unwrap(), value);
+}
+
+#[test]
+fn unreadable_chart_settings_keep_the_sql() {
+    let mut value = file_tab(json!(null));
+    value["charts"] = json!([{"kind":"Future"}]);
+    let tab: TabSnapshot = serde_json::from_value(value).unwrap();
+    assert_eq!(tab.text.as_deref(), Some("select 1;\n"));
+    assert!(tab.charts.is_empty());
 }
 
 #[test]
@@ -174,6 +185,7 @@ fn map_tab(map: serde_json::Value) -> serde_json::Value {
 #[test]
 fn a_map_cell_round_trips() {
     let mut value = map_tab(json!({ "columns": "Keys" }));
+    value["charts"] = json!([]);
     value["collapsed"] = json!(false);
     let tab: TabSnapshot = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(tab.map, Some(MapCell { columns: MapColumns::Keys }));

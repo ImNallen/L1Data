@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import { commands, type NotebookId, type Param, type RunTarget, type TabId, type WriteDigest } from "../../ipc/bindings";
+import { commands, type NotebookId, type Param, type ParamValue, type RunTarget, type TabId, type WriteDigest } from "../../ipc/bindings";
+import type { Notebook } from "../../state/notebooks";
 import { whenFinished } from "../../state/live";
 import { confirm, isMapCell, isSqlTab, shownNotebook, useWorkspace } from "../../state/workspace";
 import { textOf } from "../editor/editorStates";
@@ -55,8 +56,8 @@ export async function runNotebook(id: NotebookId, scope: RunScope): Promise<void
   const run: NotebookRun = { notebook: id, cells, at: 0, phase: "preparing" };
   put(run);
   try {
-    const digests = await preflight(run);
-    if (digests) await sequence(run, digests);
+    const plan = await preflight(run, notebook);
+    if (plan) await sequence(run, plan);
   } finally {
     useRuns.setState((s) => {
       const { [id]: _ended, ...runs } = s.runs;
@@ -86,35 +87,36 @@ function description(run: NotebookRun): string {
   return `${where}${plural(run.cells.length, "cell")}`;
 }
 
-/** The digest each cell may run with, once the user has answered for every cell the run can reach. `null` runs nothing. */
-async function preflight(run: NotebookRun): Promise<Map<TabId, WriteDigest> | null> {
+type RunPlan = { values: ParamValue[]; digests: Map<TabId, WriteDigest> };
+async function preflight(run: NotebookRun, notebook: Notebook): Promise<RunPlan | null> {
   const found = await Promise.all(run.cells.map(params));
   if (!live(run)) return null;
   const reach = run.cells.slice(0, horizon(found) + 1);
   const names = found.slice(0, reach.length).flatMap((f) => f ?? []);
-  if (!(await resolveParams(run.notebook, names, description(run), () => live(run)))) return null;
+  const values = await resolveParams(notebook, names, description(run), () => live(run));
+  if (!values || !live(run)) return null;
   const asks: (CellAsk & { id: TabId })[] = [];
   for (const id of reach) {
     const tab = ws().tabs[id];
     if (!tab) continue;
     if (!isSqlTab(tab) || !(await ensureConsole(tab))) break;
-    const res = await commands.consoleCheckRun(id, scriptRequest(id, textOf(id), ALL, "Run"));
+    const res = await commands.consoleCheckRun(id, scriptRequest(id, textOf(id), ALL, "Run", values));
     if (!live(run)) return null;
     if (res.status === "ok" && res.data) asks.push({ id, title: tab.title, confirmation: res.data });
   }
   const question = productionQuestion(asks);
   if (question && (!(await confirm(question)) || !live(run))) return null;
-  return new Map(asks.map((a) => [a.id, a.confirmation.digest]));
+  return { values, digests: new Map(asks.map((a) => [a.id, a.confirmation.digest])) };
 }
 
-async function sequence(run: NotebookRun, digests: Map<TabId, WriteDigest>): Promise<void> {
+async function sequence(run: NotebookRun, { values, digests }: RunPlan): Promise<void> {
   let ran = 0;
   for (const [at, id] of run.cells.entries()) {
     if (!live(run)) return notify(stoppedNotice(run.cells.length - ran));
     const tab = ws().tabs[id];
     if (!tab || !runnable(id)) continue;
     put({ ...run, at, phase: "running" });
-    const sent = await runCell(id, digests.get(id) ?? null, () => live(run));
+    const sent = await runCell(id, values, digests.get(id) ?? null, () => live(run));
     // Stop can land while the send is in flight, before the cell has a run to cancel.
     if (sent.kind === "accepted" && !live(run)) cancelCell(id);
     const verdict = afterCell(tab.title, sent.kind === "accepted" ? await whenFinished(id, sent.run.runId) : sent, !live(run));

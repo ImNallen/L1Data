@@ -28,7 +28,7 @@ it("asks only for names the notebook has no value for, each empty, keeps text an
   render(<ParamsDialog />);
   let answer: ReturnType<typeof resolveParams> | undefined;
   act(() => {
-    answer = resolveParams("n", [{ name: ":name" }, { name: ":known" }, { name: "$1" }], "dev / shop", () => true);
+    answer = resolveParams(useWorkspace.getState().notebooks.n!, [{ name: ":name" }, { name: ":known" }, { name: "$1" }], "dev / shop", () => true);
   });
   expect(await screen.findByTestId("params-dialog")).toBeTruthy();
   expect(screen.queryByTestId("param-value-:known")).toBeNull();
@@ -49,7 +49,9 @@ it("asks only for names the notebook has no value for, each empty, keeps text an
 it("resolves the notebook's list without asking once every name has a value", async () => {
   notebook([{ name: ":id", value: null }]);
   render(<ParamsDialog />);
-  await expect(resolveParams("n", [{ name: ":id" }], "dev / shop", () => true)).resolves.toEqual([{ name: ":id", value: null }]);
+  await expect(resolveParams(useWorkspace.getState().notebooks.n!, [{ name: ":id" }], "dev / shop", () => true)).resolves.toEqual([
+    { name: ":id", value: null },
+  ]);
   expect(screen.queryByTestId("params-dialog")).toBeNull();
 });
 
@@ -57,7 +59,7 @@ it("cancels on Escape and merges nothing", async () => {
   render(<ParamsDialog />);
   let answer: ReturnType<typeof resolveParams> | undefined;
   act(() => {
-    answer = resolveParams("n", [{ name: ":id" }], "dev / shop", () => true);
+    answer = resolveParams(useWorkspace.getState().notebooks.n!, [{ name: ":id" }], "dev / shop", () => true);
   });
   await screen.findByTestId("params-dialog");
   await userEvent.setup().keyboard("{Escape}");
@@ -71,11 +73,11 @@ it("remounts a superseded prompt for the same name empty", async () => {
   let first: ReturnType<typeof resolveParams> | undefined;
   let second: ReturnType<typeof resolveParams> | undefined;
   act(() => {
-    first = resolveParams("n", [{ name: ":id" }], "dev / shop", () => true);
+    first = resolveParams(useWorkspace.getState().notebooks.n!, [{ name: ":id" }], "dev / shop", () => true);
   });
   await user.type(await screen.findByTestId("param-value-:id"), "unsent");
   act(() => {
-    second = resolveParams("n", [{ name: ":id" }], "dev / shop", () => true);
+    second = resolveParams(useWorkspace.getState().notebooks.n!, [{ name: ":id" }], "dev / shop", () => true);
   });
   await expect(first).resolves.toBeNull();
   expect(screen.getByTestId("param-value-:id")).toHaveProperty("value", "");

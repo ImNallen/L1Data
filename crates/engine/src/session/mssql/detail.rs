@@ -34,6 +34,7 @@ impl MsSession {
             catalog_version: version,
             defaults: vec![],
             keys: vec![],
+            referenced_by: vec![],
             indexes: vec![],
             triggers: vec![],
         };
@@ -88,6 +89,31 @@ impl MsSession {
                     },
                 });
             }
+        }
+        let rows = self
+            .rows(&format!(
+                "SELECT fk.name, s.name, o.name, c.name, rc.name, fc.constraint_column_id
+             FROM sys.foreign_keys fk
+             JOIN sys.foreign_key_columns fc ON fc.constraint_object_id = fk.object_id
+             JOIN sys.objects o ON o.object_id = fk.parent_object_id
+             JOIN sys.schemas s ON s.schema_id = o.schema_id
+             JOIN sys.columns c ON c.object_id = fc.parent_object_id AND c.column_id = fc.parent_column_id
+             JOIN sys.columns rc ON rc.object_id = fc.referenced_object_id AND rc.column_id = fc.referenced_column_id
+             WHERE fk.referenced_object_id = {oid}
+             ORDER BY s.name, o.name, fk.name, fk.object_id, fc.constraint_column_id"
+            ))
+            .await?;
+        for r in rows {
+            if number::<i32>(&r, 5)? == 1 {
+                detail.referenced_by.push(IncomingKey {
+                    name: required(&r, 0)?.into(),
+                    schema: required(&r, 1)?.into(),
+                    table: required(&r, 2)?.into(),
+                    columns: vec![],
+                });
+            }
+            let key = detail.referenced_by.last_mut().ok_or_else(|| error("Missing foreign key column"))?;
+            key.columns.push(MapColumnPair { source: required(&r, 3)?.into(), target: required(&r, 4)?.into() });
         }
         let rows = self.rows(&format!("SELECT k.name,c.name,k.definition FROM sys.check_constraints k LEFT JOIN sys.columns c ON c.object_id=k.parent_object_id AND c.column_id=k.parent_column_id WHERE k.parent_object_id={oid} ORDER BY k.name")).await?;
         for r in rows {

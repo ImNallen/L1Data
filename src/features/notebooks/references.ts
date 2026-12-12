@@ -1,6 +1,6 @@
 import type { CellSource } from "../../ipc/bindings";
 
-export type Staleness = { name: string; why: "changed" | "missing" | "ambiguous" };
+export type Staleness = { name: string; why: "changed" | "missing" | "ambiguous" | "parameter" };
 
 /**
  * Why a cell's result no longer matches its references. A run returns every cell it inlined, transitively, so a change
@@ -19,7 +19,13 @@ export function staleness(sources: readonly CellSource[], cells: readonly CellSo
 export function stalenessText(reasons: readonly Staleness[]): string {
   return reasons
     .map(({ name, why }) =>
-      why === "changed" ? `${name} changed since this cell ran.` : why === "missing" ? `No cell is named ${name} now.` : `Several cells are named ${name} now.`,
+      why === "parameter"
+        ? `Parameter ${name} changed since this cell ran.`
+        : why === "changed"
+          ? `${name} changed since this cell ran.`
+          : why === "missing"
+            ? `No cell is named ${name} now.`
+            : `Several cells are named ${name} now.`,
     )
     .join(" ");
 }

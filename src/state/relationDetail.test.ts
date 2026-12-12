@@ -13,6 +13,7 @@ const detail = (oid: number, catalogVersion: number): RelationDetail => ({
   defaults: [],
   keys: [],
   indexes: [],
+  referencedBy: [],
   triggers: [],
 });
 

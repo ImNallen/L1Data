@@ -85,7 +85,7 @@ async function completeAtEnd(
     }
     if (cmd === "relation_detail") {
       const { db, oid } = args as { db: { connectionId: string; database: string }; oid: number };
-      return { db, oid, catalogVersion: 1, defaults: [], keys: keys[oid] ?? [], indexes: [], triggers: [] };
+      return { db, oid, catalogVersion: 1, defaults: [], keys: keys[oid] ?? [], indexes: [], referencedBy: [], triggers: [] };
     }
     return null;
   });

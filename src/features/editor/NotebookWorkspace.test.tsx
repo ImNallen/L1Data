@@ -299,7 +299,7 @@ it("focuses the editor at the clicked spot on one click into an inactive cell's 
 });
 
 it("marks a cell stale once a cell its run inlined changes, and says which one", async () => {
-  useWorkspace.getState().setRunSources("a", [{ name: "Cell b", text: FIVE_LINES }]);
+  useWorkspace.getState().setRunInputs("a", { sources: [{ name: "Cell b", text: FIVE_LINES }], params: [] });
   await renderNotebook();
   expect(screen.queryByTestId("stale-a")).toBeNull();
   expect(cell("a").classList.contains("notebook-cell-stale")).toBe(false);
@@ -312,7 +312,7 @@ it("marks a cell stale once a cell its run inlined changes, and says which one",
   act(() => useWorkspace.getState().renameTab("b", "orders"));
   expect(screen.getByTestId("stale-a").title).toBe("No cell is named Cell b now. Run this cell to update it.");
 
-  act(() => useWorkspace.getState().setRunSources("a", []));
+  act(() => useWorkspace.getState().setRunInputs("a", { sources: [], params: [] }));
   expect(screen.queryByTestId("stale-a")).toBeNull();
 });
 
@@ -510,7 +510,7 @@ describe("the cell rail", () => {
   });
 
   it("marks a stale cell", async () => {
-    useWorkspace.getState().setRunSources("a", [{ name: "Cell b", text: "SELECT 1" }]);
+    useWorkspace.getState().setRunInputs("a", { sources: [{ name: "Cell b", text: "SELECT 1" }], params: [] });
     await renderNotebook();
     expect([screen.getByTestId("cell-tick-a").dataset.state, screen.getByTestId("cell-tick-b").dataset.state]).toEqual(["stale", "ok"]);
   });

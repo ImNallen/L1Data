@@ -669,7 +669,6 @@ const GridView = memo(function GridView({ meta, done, query, target, editing, ac
     if (value === undefined) return;
     useWorkspace.getState().open({ kind: "cell", title: `${columns[col]?.name ?? ""} · row ${rowOffset + row + 1}`, value });
   };
-  const links = useKeyLinks(meta);
   const follow = async (row: number, link: KeyLink) => {
     const values = await Promise.all(link.resultColumns.map((col) => fullValue(row, col)));
     if (!values.every((v) => typeof v === "string")) return;
@@ -957,9 +956,13 @@ const GridView = memo(function GridView({ meta, done, query, target, editing, ac
   const menuRowKey = menuCell ? rowKeyOf(menuCell.row) : null;
   const menuRowDeleted = menuRowKey ? menuRowKey in edits.deletes : false;
   const shortValue = (v: string) => (v.length > 24 ? `${v.slice(0, 24)}…` : v);
+  const links = useKeyLinks(meta, menuCell?.col);
   const menuLinks = menuCell ? links.filter((link) => link.resultColumns.includes(menuCell.col)) : [];
   const linkLabel = (link: KeyLink) => {
-    const sameTable = menuLinks.filter((other) => other.schema === link.schema && other.table === link.table).length > 1;
+    const sameTable = menuLinks.some(
+      (other) => other !== link && other.direction === link.direction && other.schema === link.schema && other.table === link.table,
+    );
+    if (link.direction === "children") return `Show referencing rows in ${link.schema}.${link.table}${sameTable ? ` (${link.refColumns.join(", ")})` : ""}`;
     return `Go to referenced row in ${link.table}${sameTable ? ` (${link.columns.join(", ")})` : ""}`;
   };
   const hasValue = (row: number, col: number) => typeof cellValue(row, col) === "string";
@@ -1105,8 +1108,8 @@ const GridView = memo(function GridView({ meta, done, query, target, editing, ac
               )}
               {menuLinks.map((link) => (
                 <ContextMenuItem
-                  key={`${link.name}:${link.resultColumns.join(",")}`}
-                  testId={`grid-menu-follow-${link.name}`}
+                  key={JSON.stringify([link.direction, link.schema, link.table, link.name, link.resultColumns])}
+                  testId={link.direction === "parent" ? `grid-menu-follow-${link.name}` : `grid-menu-children-${link.schema}.${link.table}.${link.name}`}
                   disabled={!link.resultColumns.every((col) => hasValue(menuCell.row, col))}
                   onSelect={() => void follow(menuCell.row, link)}
                 >

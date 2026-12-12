@@ -12,6 +12,7 @@ import type {
   NotebookSnapshot,
   ParamValue,
   ResultMeta,
+  SavedChart,
   SavedQueryId,
   Settings,
   TabId,
@@ -55,7 +56,7 @@ type TableBrowse = { schema: string; table: string; page: number; query: TableQu
 export type { MapCell };
 
 /** One cell of a notebook. A file belongs to the notebook, not to a cell. */
-export type Tab = { id: TabId; title: string; console: ConsoleTarget; table: TableBrowse | null; map?: MapCell };
+export type Tab = { id: TabId; title: string; console: ConsoleTarget; table: TableBrowse | null; charts?: SavedChart[]; map?: MapCell };
 export type SqlTab = Tab & { map?: undefined };
 /** A tab bound to a table. Its console always names a database. */
 export type TableTab = SqlTab & { table: TableBrowse; console: ConsoleTarget & { db: DatabaseRef } };
@@ -130,10 +131,10 @@ export type WorkspaceData = {
   layout: Layout;
   configs: Record<ConnectionId, ConnectionConfig>;
   activeResult: Record<TabId, ResultPick>;
-  /** Rows, plan, or chart for each result of the tab's latest run, keyed by `refKey`. A new run starts from the default. */
+  /** Rows, plan, or chart for each result of the tab's latest run, keyed by `refKey`. */
   resultDisplay: Record<TabId, Record<string, ResultDisplayPref>>;
-  /** The cells the tab's latest run inlined through `{{name}}`, with the text it used. Kept in memory, as results are. */
-  runSources: Record<TabId, Source[]>;
+  /** Inputs used by the latest run, kept in memory with its results. */
+  runInputs: Record<TabId, { sources: Source[]; params: ParamValue[] }>;
   settings: Settings;
   selected: RelationRef | null;
   overlay: Overlay;
@@ -168,6 +169,7 @@ export function tabFromSnapshot(t: TabSnapshot, configs: Record<ConnectionId, Co
     title: t.title,
     console: { db, mode: t.console.mode, ...(t.console.schema && { schema: t.console.schema }) },
     table,
+    ...(t.charts?.length && !t.map && { charts: t.charts }),
     ...(t.map && { map: { columns: t.map.columns } }),
   };
 }
@@ -293,6 +295,7 @@ export function workspaceSnapshot(s: Pick<WorkspaceData, "tabs" | "notebooks" | 
         table: t.table && { schema: t.table.schema, table: t.table.table, page: t.table.page, query: t.table.query },
         file: null,
         collapsed: false,
+        charts: t.charts ?? [],
         map: t.map ? { columns: t.map.columns } : null,
       },
     ];
@@ -377,8 +380,8 @@ type WorkspaceActions = {
   setTableQuery(id: TabId, query: TableQuery): void;
   setLayout(patch: Partial<Layout>): void;
   setActiveResult(id: TabId, pick: ResultPick): void;
-  setResultDisplay(id: TabId, pref: ResultDisplayPref): void;
-  setRunSources(id: TabId, sources: Source[]): void;
+  setResultDisplay(id: TabId, pref: ResultDisplayPref, chart?: SavedChart): void;
+  setRunInputs(id: TabId, inputs: WorkspaceData["runInputs"][TabId]): void;
   upsertConfig(c: ConnectionConfig): void;
   removeConfig(id: ConnectionId): void;
   setSettings(s: Settings): void;
@@ -431,7 +434,7 @@ export const useWorkspace = create<WorkspaceData & WorkspaceActions>()((set, get
   configs: {},
   activeResult: {},
   resultDisplay: {},
-  runSources: {},
+  runInputs: {},
   settings: DEFAULT_SETTINGS,
   selected: null,
   overlay: { kind: "none" },
@@ -530,19 +533,19 @@ export const useWorkspace = create<WorkspaceData & WorkspaceActions>()((set, get
       const { [id]: _, ...tabs } = s.tabs;
       const { [id]: __, ...activeResult } = s.activeResult;
       const { [id]: ___, ...resultDisplay } = s.resultDisplay;
-      const { [id]: _____, ...runSources } = s.runSources;
+      const { [id]: _____, ...runInputs } = s.runInputs;
       const overlay: Overlay = s.overlay.kind === "schemaMap" && s.overlay.tab === id ? { kind: "none" } : s.overlay;
       const notebook = notebookOf(s.notebooks, id);
-      if (!notebook) return { tabs, activeResult, resultDisplay, runSources, overlay };
+      if (!notebook) return { tabs, activeResult, resultDisplay, runInputs, overlay };
       const index = notebook.cells.indexOf(id);
       const cells = notebook.cells.filter((c) => c !== id);
       if (cells.length === 0) {
         const { [notebook.id]: ____, ...notebooks } = s.notebooks;
         const wasShown = s.shown.kind === "notebook" && s.shown.id === notebook.id;
-        return { tabs, ...(wasShown ? showDatabase(notebooks, notebook.db) : { notebooks }), activeResult, resultDisplay, runSources, overlay };
+        return { tabs, ...(wasShown ? showDatabase(notebooks, notebook.db) : { notebooks }), activeResult, resultDisplay, runInputs, overlay };
       }
       const active = notebook.active === id ? (cells[Math.min(index, cells.length - 1)] ?? null) : notebook.active;
-      return { tabs, notebooks: { ...s.notebooks, [notebook.id]: { ...notebook, cells, active } }, activeResult, resultDisplay, runSources, overlay };
+      return { tabs, notebooks: { ...s.notebooks, [notebook.id]: { ...notebook, cells, active } }, activeResult, resultDisplay, runInputs, overlay };
     }),
   setActive: (id) =>
     set((s) => {
@@ -597,13 +600,17 @@ export const useWorkspace = create<WorkspaceData & WorkspaceActions>()((set, get
     }),
   setLayout: (patch) => set((s) => ({ layout: { ...s.layout, ...patch } })),
   setActiveResult: (id, pick) => set((s) => ({ activeResult: { ...s.activeResult, [id]: pick } })),
-  setResultDisplay: (id, pref) =>
+  setResultDisplay: (id, pref, chart) =>
     set((s) => {
       const run = pref.key.slice(0, pref.key.lastIndexOf(":"));
       const sameRun = Object.entries(s.resultDisplay[id] ?? {}).filter(([key]) => key.slice(0, key.lastIndexOf(":")) === run);
-      return { resultDisplay: { ...s.resultDisplay, [id]: { ...Object.fromEntries(sameRun), [pref.key]: pref } } };
+      const resultDisplay = { ...s.resultDisplay, [id]: { ...Object.fromEntries(sameRun), [pref.key]: pref } };
+      const tab = s.tabs[id];
+      if (!tab || !chart) return { resultDisplay };
+      const charts = [...(tab.charts ?? []).filter((c) => c.index !== chart.index), chart].sort((a, b) => a.index - b.index);
+      return { resultDisplay, tabs: { ...s.tabs, [id]: { ...tab, charts } } };
     }),
-  setRunSources: (id, sources) => set((s) => (s.tabs[id] ? { runSources: { ...s.runSources, [id]: sources } } : {})),
+  setRunInputs: (id, inputs) => set((s) => (s.tabs[id] ? { runInputs: { ...s.runInputs, [id]: inputs } } : {})),
   upsertConfig: (c) =>
     set((s) => {
       const previous = s.configs[c.id];

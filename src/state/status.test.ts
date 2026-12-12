@@ -256,6 +256,7 @@ describe("workspace snapshot", () => {
         },
         file: null,
         collapsed: false,
+        charts: [],
         map: null,
       },
       {
@@ -266,6 +267,7 @@ describe("workspace snapshot", () => {
         table: null,
         file: null,
         collapsed: false,
+        charts: [],
         map: null,
       },
     ]);
@@ -304,6 +306,7 @@ describe("workspace snapshot", () => {
         table: null,
         file: null,
         collapsed: false,
+        charts: [],
         map: { columns: "Keys" },
       },
     ]);
@@ -322,6 +325,7 @@ describe("workspace snapshot", () => {
       table: { schema: "public", table: "orders", page: 2, query: { orderBy: "", filters: [], where: "" } },
       file: null,
       collapsed: false,
+      charts: [],
       map: null,
     };
     expect(tabFromSnapshot(saved, configs)).toEqual({
@@ -342,6 +346,7 @@ describe("workspace snapshot", () => {
         table: null,
         file: null,
         collapsed: false,
+        charts: [],
         map: null,
       },
       {
@@ -352,6 +357,7 @@ describe("workspace snapshot", () => {
         table: null,
         file: null,
         collapsed: false,
+        charts: [],
         map: null,
       },
     ];
@@ -370,6 +376,7 @@ describe("workspace snapshot", () => {
       table: { schema: "public", table: "orders", page: 0, query: { orderBy: "", filters: [], where: "" } },
       file: null,
       collapsed: false,
+      charts: [],
       map: null,
     };
     expect(tabFromSnapshot(saved, configs)).toEqual({ id: "b", title: "orders", console: { db: null, mode: "Manual" }, table: null });

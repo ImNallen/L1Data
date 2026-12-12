@@ -300,6 +300,7 @@ export type CellMeta = {
 	manual: boolean,
 	/**  The cell is a schema map, with no table, no manual mode, and no text. */
 	map: MapCell | null,
+	charts?: SavedChart[],
 	/**  Keys this build does not read, and known keys whose value it cannot, written back as they were. */
 	unknown: MetaPair[],
 };
@@ -340,6 +341,8 @@ export type ChangeRef = {
 	kind: ChangeKind,
 	index: number,
 };
+
+export type ChartKind = "Bar" | "Line";
 
 export type ChartSeries = {
 	/**
@@ -1043,6 +1046,13 @@ export type ImportTarget = {
 	oid: number,
 };
 
+export type IncomingKey = {
+	name: string,
+	schema: string,
+	table: string,
+	columns: MapColumnPair[],
+};
+
 export type IndexInfo = {
 	name: string,
 	/**  `pg_am.amname`: btree, hash, gin, gist, brin. */
@@ -1450,6 +1460,7 @@ export type RelationDetail = {
 	defaults: ColumnDefault[],
 	/**  Primary, then foreign, unique, and check, each by name. */
 	keys: KeyInfo[],
+	referencedBy: IncomingKey[],
 	/**  Primary, then unique, then the rest, each by name. */
 	indexes: IndexInfo[],
 	/**  By name. */
@@ -1577,6 +1588,7 @@ export type RunAccepted = {
 	statements: DocRange[],
 	/**  Each cell the run inlined for a reference, directly or through another cell, once, with the text it used. */
 	sources: CellSource[],
+	usedParams: string[],
 };
 
 export type RunError = { kind: "Busy" } | { kind: "NoStatement" } | { kind: "NotConfigured" } | 
@@ -1632,6 +1644,14 @@ export type SaveTarget =
  *  `OpenInAnotherNotebook` when it is the same file as one of `taken`, the paths the other notebooks are bound to.
  */
 { kind: "New"; path: string; format: FileFormat | null; taken: string[] };
+
+export type SavedChart = {
+	index: number,
+	kind: ChartKind,
+	x: string | null,
+	y: string,
+	visible: boolean,
+};
 
 /**
  *  Every readable saved query, most recently used first. `rev` rises with every write that
@@ -1997,6 +2017,7 @@ export type TabSnapshot = {
 	collapsed: boolean,
 	/**  `Some` for a schema map cell, which draws `console.schema` of its database and holds no SQL, so its `text` is empty. */
 	map: MapCell | null,
+	charts: SavedChart[],
 };
 
 /**  Staged edits to one table, applied together by `table_apply`. Rows to update or delete are found by primary key. */

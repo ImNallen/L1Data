@@ -25,6 +25,7 @@ const detail: RelationDetail = {
     foreign("orders_customer_id_status_fkey", ["customer_id", "status"], "addresses", ["customer_id", "id"]),
   ],
   indexes: [],
+  referencedBy: [],
   triggers: [],
 };
 
@@ -37,7 +38,15 @@ const column = (name: string, attnum?: number): ColumnMeta => ({
 it("links each foreign key whose columns are all in the result, by result column index in key order", () => {
   const someColumns = tableColumns(view, { db: catalog.db, columns: [column("customer_id", 2), column("n")] });
   expect(keyLinks(someColumns, () => detail)).toEqual([
-    { name: "orders_customer_id_fkey", columns: ["customer_id"], schema: "public", table: "customers", resultColumns: [0], refColumns: ["id"] },
+    {
+      direction: "parent",
+      name: "orders_customer_id_fkey",
+      columns: ["customer_id"],
+      schema: "public",
+      table: "customers",
+      resultColumns: [0],
+      refColumns: ["id"],
+    },
   ]);
 
   const allColumns = tableColumns(view, { db: catalog.db, columns: [column("status", 3), column("id", 1), column("customer_id", 2)] });
@@ -65,13 +74,48 @@ it("maps only columns that name a table column, and only in the catalog of the d
   expect(tableColumns(view, unsourced)).toEqual([null, null]);
   const sourced = { db: catalog.db, columns: [column("id", 1), column("customer_id", 2)] };
   expect(tableColumns(view, sourced)).toEqual([
-    { oid: orders.oid, name: "id", fk: false },
-    { oid: orders.oid, name: "customer_id", fk: true },
+    { oid: orders.oid, name: "id", key: true },
+    { oid: orders.oid, name: "customer_id", key: true },
   ]);
   expect(tableColumns(view, { ...sourced, db: { connectionId: "c1", database: "reporting" } })).toEqual([null, null]);
 });
 
-it("reads keys only for relations that have a foreign key column in the result", () => {
-  expect(keyedRelations(tableColumns(view, { db: catalog.db, columns: [column("id", 1), column("status", 3)] }))).toEqual([]);
+it("prefetches primary and foreign keys and looks up other columns on demand", () => {
+  expect(keyedRelations(tableColumns(view, { db: catalog.db, columns: [column("id", 1), column("status", 3)] }))).toEqual([orders.oid]);
+  const other = tableColumns(view, { db: catalog.db, columns: [column("status", 3)] });
+  expect(keyedRelations(other)).toEqual([]);
+  expect(keyedRelations(other, 0)).toEqual([orders.oid]);
   expect(keyedRelations(tableColumns(view, { db: catalog.db, columns: [column("id", 1), column("customer_id", 2)] }))).toEqual([orders.oid]);
+});
+
+it("matches incoming composite keys by source identity in key order, only with every part present", () => {
+  const incoming = {
+    ...detail,
+    keys: [],
+    referencedBy: [
+      {
+        name: "fk_invoice",
+        schema: "billing",
+        table: "invoices",
+        columns: [
+          { source: "buyer", target: "customer_id" },
+          { source: "sale", target: "id" },
+        ],
+      },
+    ],
+  };
+  const columns = tableColumns(view, { db: catalog.db, columns: [column("sale_id", 1), column("buyer_id", 2)] });
+  expect(keyLinks(columns, () => incoming)).toEqual([
+    {
+      direction: "children",
+      name: "fk_invoice",
+      schema: "billing",
+      table: "invoices",
+      columns: ["customer_id", "id"],
+      refColumns: ["buyer", "sale"],
+      resultColumns: [1, 0],
+    },
+  ]);
+  expect(keyLinks(columns.slice(1), () => incoming)).toEqual([]);
+  expect(keyLinks([...columns, ...columns], () => incoming)).toEqual([]);
 });
