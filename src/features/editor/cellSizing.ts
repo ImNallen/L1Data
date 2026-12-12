@@ -1,9 +1,15 @@
 export type DraggedHeights = { editor: number | null; results: number | null };
 
+/** Where a cell sits in its notebook. A cell leaves room for a docked neighbor on each side that has one. */
+export type CellPlace = { first: boolean; last: boolean };
+
 export type CellSizingInput = {
   viewport: number;
+  place: CellPlace;
   lines: number;
   lineHeight: number;
+  /** Height the Ask AI draft adds to the SQL. */
+  preview: number;
   results: null | {
     table: boolean;
     rows: number | undefined;
@@ -13,7 +19,6 @@ export type CellSizingInput = {
     pager: boolean;
     chart: boolean;
   };
-  focused: boolean;
   dragged: DraggedHeights;
 };
 
@@ -27,8 +32,15 @@ export type CellHeights = {
 
 const HEADING = 40;
 const BORDERS = 2;
-export const CELL_SCROLL_MARGIN = 8;
-const CELL_CHROME = HEADING + BORDERS + 2 * CELL_SCROLL_MARGIN;
+const HANDLE = 1;
+const ADD_CELL = 24;
+/** The gap above the first cell and below the last, which also holds the edges of cells beyond a docked one. */
+export const CELL_INSET = 8;
+/** A docked neighbor: the inset, then its heading and borders. */
+export const DOCK = CELL_INSET + HEADING + BORDERS;
+const GAP = HANDLE + ADD_CELL;
+/** A cell that would leave its neighbor less than this below the heading takes the room instead, and the neighbor docks. */
+const MIN_PEEK = 56;
 export const EDITOR_MIN = 64;
 const EDITOR_PADDING = 28;
 const EDITOR_AUTO_SHARE = 0.4;
@@ -36,37 +48,50 @@ const FILTER_BAR = 38;
 const PAGER = 36;
 const READ_ONLY_NOTE = 26;
 const TABLE_CONTROLS = FILTER_BAR + PAGER + READ_ONLY_NOTE;
+const RESULTS_MIN = 80;
 const RESULTS_MIN_QUERY = 128;
 const RESULTS_MIN_TABLE = RESULTS_MIN_QUERY + TABLE_CONTROLS;
-const TABLE_COMPACT = 380;
-const QUERY_COMPACT_ROWS = 10;
 const QUERY_UNRUN_ROWS = 4;
 const CHART_BODY = 260;
 
 export const clamp = (px: number, min: number, max: number) => Math.min(max, Math.max(min, px));
 
-/** Where a growing cell's top sits: at its anchor, raised only as far as keeps its bottom in view, and never above the margin. */
-export const pinnedTop = (anchorTop: number, height: number, viewport: number, margin: number) =>
-  Math.max(margin, Math.min(anchorTop, viewport - margin - height));
+/** Where the active cell's top rests in the notebook: below its docked neighbor, or at the inset when it is the first. */
+export const restTop = (first: boolean) => (first ? CELL_INSET : DOCK + GAP);
 
-export function cellHeights({ viewport, lines, lineHeight, results, focused, dragged }: CellSizingInput): CellHeights {
-  const room = viewport - CELL_CHROME;
-  const editorAuto = Math.min(lines * lineHeight + EDITOR_PADDING, Math.round(room * EDITOR_AUTO_SHARE));
+/** Whether a neighbor with `visible` pixels of the notebook left for it shows as a docked heading. */
+export const docksBelow = (visible: number) => visible < DOCK + MIN_PEEK;
+
+const cellRoom = (viewport: number, { first, last }: CellPlace) => viewport - restTop(first) - GAP - (last ? CELL_INSET : DOCK);
+
+/** A whole cell's height for `content`: the last cell fills the room, and any other takes at least half the notebook. */
+export function cellHeight(viewport: number, place: CellPlace, content: number): number {
+  const room = cellRoom(viewport, place);
+  if (place.last || room - content < MIN_PEEK) return room;
+  return Math.min(room, Math.max(content, Math.round(viewport / 2)));
+}
+
+export const bodyHeight = (viewport: number, place: CellPlace, content: number) => cellHeight(viewport, place, content + HEADING + BORDERS) - HEADING - BORDERS;
+
+export function cellHeights({ viewport, place, lines, lineHeight, preview, results, dragged }: CellSizingInput): CellHeights {
+  const room = bodyHeight(viewport, place, Infinity);
+  const sql = lines * lineHeight + EDITOR_PADDING;
   if (!results) {
     const editorMax = Math.max(EDITOR_MIN, room);
-    return { editor: clamp(dragged.editor ?? editorAuto, EDITOR_MIN, editorMax), results: null, editorMax, resultsMin: 0, resultsMax: 0 };
+    const editor = clamp(dragged.editor === null ? bodyHeight(viewport, place, sql + preview) : dragged.editor + preview, EDITOR_MIN, editorMax);
+    return { editor, results: null, editorMax, resultsMin: 0, resultsMax: 0 };
   }
   const { table, rows, pageSize, rowHeight, chrome, pager, chart } = results;
-  const floor = table ? RESULTS_MIN_TABLE : RESULTS_MIN_QUERY;
-  const editorMax = Math.max(EDITOR_MIN, room - floor);
-  const editor = clamp(dragged.editor ?? editorAuto, EDITOR_MIN, editorMax);
-  const fill = Math.max(floor, room - editor);
+  const split = room - HANDLE;
+  const floor = clamp(split - EDITOR_MIN, RESULTS_MIN, table ? RESULTS_MIN_TABLE : RESULTS_MIN_QUERY);
+  const editorMax = Math.max(EDITOR_MIN, split - floor);
+  const editor = clamp((dragged.editor ?? Math.min(sql, Math.round(room * EDITOR_AUTO_SHARE))) + preview, EDITOR_MIN, editorMax);
+  const fill = Math.max(floor, split - editor);
   const queryChrome = chrome + (pager ? PAGER : 0);
   // A table loads a page at a time, so before its rows arrive it holds a page's worth.
   const shownRows = Math.min(rows ?? (table ? pageSize : QUERY_UNRUN_ROWS), pageSize);
   const queryContent = chart ? queryChrome + CHART_BODY : queryChrome + shownRows * rowHeight;
   const content = table ? chrome + TABLE_CONTROLS + shownRows * rowHeight : queryContent;
-  const compact = table ? TABLE_COMPACT : chart ? queryContent : queryChrome + QUERY_COMPACT_ROWS * rowHeight;
-  const auto = focused ? Math.min(content, fill) : Math.min(content, compact, fill);
+  const auto = bodyHeight(viewport, place, editor + HANDLE + content) - editor - HANDLE;
   return { editor, results: clamp(dragged.results ?? auto, floor, fill), editorMax, resultsMin: floor, resultsMax: fill };
 }

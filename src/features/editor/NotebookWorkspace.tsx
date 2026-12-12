@@ -1,37 +1,27 @@
 import { DENSITY_FACTOR, gridRowHeight } from "../../shell/appearance";
 import { StartCommands } from "../../shell/StartCommands";
 import { EditorView } from "@codemirror/view";
-import {
-  ChevronRightIcon,
-  CircleAlertIcon,
-  CopyPlusIcon,
-  ListIndentIncreaseIcon,
-  Maximize2Icon,
-  NetworkIcon,
-  PlayIcon,
-  RefreshCwIcon,
-  SquareIcon,
-  XIcon,
-} from "lucide-react";
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { ChevronDownIcon, CopyPlusIcon, ListIndentIncreaseIcon, Maximize2Icon, NetworkIcon, PlayIcon, RefreshCwIcon, SquareIcon, XIcon } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
-import type { RunState, TabId } from "../../ipc/bindings";
+import type { TabId } from "../../ipc/bindings";
 import { useLive } from "../../state/live";
-import { canCancel, hasUncommittedWork, isBusy, refKey, rowResults, runSummary, shownResult, type ResultPick } from "../../state/status";
+import { canCancel, hasUncommittedWork, isBusy, refKey, rowResults, shownResult } from "../../state/status";
 import { activeId, isFiltered, isMapCell, shownNotebook, useWorkspace } from "../../state/workspace";
 import { cx, IconButton } from "../../ui/primitives";
-import { useNow } from "../../ui/useNow";
 import { hasResultPager, pageRows } from "../results/format";
 import { ResultsPane, useRowEstimate } from "../results/ResultsPane";
 import { AddCellMenu } from "./AddCellMenu";
-import { CellGrip } from "./CellGrip";
+import { cellNumber } from "./CellListRow";
+import { CellRail } from "./CellRail";
 import { CellResizeHandle } from "./CellResizeHandle";
-import { CELL_SCROLL_MARGIN, cellHeights, EDITOR_MIN, pinnedTop, type DraggedHeights } from "./cellSizing";
+import { bodyHeight, cellHeights, clamp, EDITOR_MIN, type CellPlace, type DraggedHeights } from "./cellSizing";
+import { RunStatus, useStaleReason } from "./cellStatus";
+import { CellWheel, type Edges } from "./cellWheel";
 import { closeTab } from "./closeTab";
 import { goToCell } from "../notebooks/cellNavigation";
 import { ParamsStrip } from "../notebooks/ParamsStrip";
 import { warnsOnRun } from "../notebooks/NotebookRunButton";
-import { staleReason } from "../notebooks/cellReferences";
 import { activateEditor, onBuffersChanged, textOf } from "./editorStates";
 import { cancelActive, formatActive, openSqlTab, runActive } from "./runActions";
 import { SqlEditor } from "./SqlEditor";
@@ -53,30 +43,34 @@ function AddCell({ after }: { after?: TabId }) {
   );
 }
 
-const onStaleInputs = (changed: () => void) => {
-  const buffers = onBuffersChanged(changed);
-  const workspace = useWorkspace.subscribe(changed);
-  return () => {
-    buffers();
-    workspace();
-  };
-};
-
 const UNDRAGGED: DraggedHeights = { editor: null, results: null };
 
-function CollapseButton({ id, collapsed }: { id: TabId; collapsed: boolean }) {
-  return (
-    <IconButton
-      aria-label={collapsed ? "Expand cell" : "Collapse cell"}
-      aria-expanded={!collapsed}
-      title={collapsed ? "Expand cell" : "Collapse cell"}
-      className="-mr-1"
-      onClick={() => useWorkspace.getState().setCollapsed([id], !collapsed)}
-    >
-      <ChevronRightIcon size={14} className={cx("transition-transform", !collapsed && "rotate-90")} />
-    </IconButton>
-  );
-}
+/** Points a docked heading's way to its cell. */
+const DockChevron = () => <ChevronDownIcon size={14} aria-hidden className="notebook-dock-chevron shrink-0 text-dim" />;
+
+/** The heading's right end: the cell's actions, or a docked cell's last run in their place. They fade into each other. */
+const CellTrail = ({ children, docked }: { children: ReactNode; docked?: ReactNode }) => (
+  <div className="notebook-cell-trail">
+    <div className="notebook-cell-actions">{children}</div>
+    {docked}
+  </div>
+);
+
+const CellNumber = ({ id, index }: { id: TabId; index: number }) => (
+  <span data-testid={`cell-number-${id}`} className="font-mono text-ui-11 text-dim tabular-nums">
+    {cellNumber(index)}
+  </span>
+);
+
+/** A docked heading goes to its cell on a click. Its press must not activate the cell, which would move the cells under the pointer before the click lands. */
+const dockedHeading = (id: TabId) => ({
+  onMouseDown: (e: MouseEvent<HTMLElement>) => {
+    if (e.currentTarget.closest("[data-docked]")) e.preventDefault();
+  },
+  onClick: (e: MouseEvent<HTMLElement>) => {
+    if (e.currentTarget.closest("[data-docked]")) goToCell(id);
+  },
+});
 
 function CellTitle({
   id,
@@ -119,7 +113,9 @@ function CellTitle({
       data-testid={`tab-${id}`}
       data-tab-id={id}
       data-active={active}
-      onClick={onActivate}
+      onClick={() => {
+        if (!cell.current?.dataset.docked) onActivate();
+      }}
       onKeyDown={(e) => {
         const move = e.altKey ? MOVE_KEYS[e.key] : undefined;
         if (move) {
@@ -127,7 +123,7 @@ function CellTitle({
           const button = e.currentTarget;
           // React moves a cell by reinserting its nodes, which blurs the title in an engine that drops focus on removal.
           flushSync(() => useWorkspace.getState().moveCell(id, index + move));
-          button.focus();
+          button.focus({ preventScroll: true });
           return;
         }
         const direction = ["ArrowLeft", "ArrowUp"].includes(e.key) ? -1 : ["ArrowRight", "ArrowDown"].includes(e.key) ? 1 : 0;
@@ -136,7 +132,7 @@ function CellTitle({
         const titles = [...(cell.current?.parentElement?.querySelectorAll<HTMLButtonElement>("button[data-tab-id]") ?? [])];
         const at = titles.indexOf(e.currentTarget);
         const next = e.key === "Home" ? titles[0] : e.key === "End" ? titles.at(-1) : titles[(at + direction + titles.length) % titles.length];
-        next?.focus();
+        next?.focus({ preventScroll: true });
       }}
       onDoubleClick={() => {
         setDraftTitle(title);
@@ -151,92 +147,74 @@ function CellTitle({
   );
 }
 
-const MAP_HEIGHT = { min: 220, max: 600 };
+const MAP_MIN = 220;
 
-function MapNotebookCell({ id, index, viewport, focused }: { id: TabId; index: number; viewport: number; focused: boolean }) {
-  const collapsed = useWorkspace((s) => s.tabs[id]?.collapsed === true);
-  const map = useSchemaMap(id, !collapsed);
+type CellProps = { id: TabId; index: number; place: CellPlace; viewport: number };
+
+function MapNotebookCell({ id, index, place, viewport }: CellProps) {
+  const map = useSchemaMap(id, true);
   const active = useWorkspace((s) => activeId(s) === id);
   const cell = useRef<HTMLElement>(null);
   const [dragged, setDragged] = useState<number | null>(null);
-  useEffect(() => {
-    if (focused) cell.current?.scrollIntoView({ block: "nearest" });
-  }, [focused, collapsed, index]);
   if (!map) return null;
   const { tab, db } = map;
   const activate = () => useWorkspace.getState().setActive(id);
   const title = tab.title === MAP_TITLE && db ? `${db.database} · ${map.schema ?? "default schema"}` : tab.title;
-  const automatic = Math.min(MAP_HEIGHT.max, Math.max(MAP_HEIGHT.min, Math.round(viewport * 0.7)));
-  const height = dragged ?? automatic;
+  const room = Math.max(MAP_MIN, bodyHeight(viewport, place, Infinity));
+  const height = clamp(dragged ?? room, MAP_MIN, room);
   return (
     <>
       <section
         ref={cell}
         data-testid={`notebook-cell-${id}`}
+        data-cell={id}
         data-active={active}
-        data-collapsed={collapsed}
-        style={{ scrollMarginBlock: CELL_SCROLL_MARGIN }}
         className={cx("notebook-cell", active && "notebook-cell-active")}
         onFocusCapture={() => {
           if (!active) activate();
         }}
         onMouseDown={() => {
-          if (!active) activate();
+          if (!active && !cell.current?.dataset.docked) activate();
         }}
       >
-        <div className="notebook-cell-heading">
-          <CollapseButton id={id} collapsed={collapsed} />
-          <CellGrip id={id} index={index} title={tab.title} />
+        <div data-testid={`cell-heading-${id}`} className="notebook-cell-heading" {...dockedHeading(id)}>
+          <DockChevron />
+          <CellNumber id={id} index={index} />
           <NetworkIcon size={14} aria-hidden className="shrink-0 text-keyword" />
           <CellTitle id={id} index={index} title={title} active={active} cell={cell} onActivate={activate}>
             <span className="shrink-0 font-normal text-dim">Schema map</span>
           </CellTitle>
-          <IconButton aria-label="Refresh catalog" title="Refresh catalog" disabled={!db} onClick={map.actions.refresh}>
-            <RefreshCwIcon size={14} />
-          </IconButton>
-          <IconButton aria-label="Open full view" title="Open full view" data-testid={fullViewButtonId(id)} onClick={() => openFullView(id)}>
-            <Maximize2Icon size={14} />
-          </IconButton>
-          <IconButton aria-label="Close cell" title="Close cell" onClick={() => void closeTab(id)}>
-            <XIcon size={14} />
-          </IconButton>
+          <CellTrail>
+            <IconButton aria-label="Refresh catalog" title="Refresh catalog" disabled={!db} onClick={map.actions.refresh}>
+              <RefreshCwIcon size={14} />
+            </IconButton>
+            <IconButton aria-label="Open full view" title="Open full view" data-testid={fullViewButtonId(id)} onClick={() => openFullView(id)}>
+              <Maximize2Icon size={14} />
+            </IconButton>
+            <IconButton aria-label="Close cell" title="Close cell" onClick={() => void closeTab(id)}>
+              <XIcon size={14} />
+            </IconButton>
+          </CellTrail>
         </div>
-        {!collapsed && <MapCellBody map={map} height={height} />}
+        <div className="notebook-cell-body" style={{ height }}>
+          <MapCellBody map={map} />
+        </div>
       </section>
-      {!collapsed && (
-        <CellResizeHandle
-          label={`Resize map in ${title}`}
-          testId="cell-map-resize"
-          value={height}
-          min={MAP_HEIGHT.min}
-          max={Math.max(MAP_HEIGHT.max, viewport - 120)}
-          lineColor="bg-transparent"
-          onResize={setDragged}
-        />
-      )}
+      <CellResizeHandle
+        label={`Resize map in ${title}`}
+        testId="cell-map-resize"
+        value={height}
+        min={MAP_MIN}
+        max={room}
+        lineColor="bg-transparent"
+        onResize={setDragged}
+      />
       <AddCell after={id} />
     </>
   );
 }
 
-/** A collapsed cell's last run, as the results pane would sum it up, so a failure shows without opening the cell. */
-function RunStatus({ id, run, picked }: { id: TabId; run: RunState; picked: ResultPick | undefined }) {
-  const now = useNow(run.kind === "Running", 1000);
-  const summary = runSummary(run, picked, now);
-  if (!summary) return null;
-  return (
-    <span
-      data-testid={`cell-run-status-${id}`}
-      title={summary.text}
-      className={cx("flex max-w-[40%] shrink-0 items-center gap-1 text-ui-11 font-normal tabular-nums", summary.tone === "error" ? "text-danger" : "text-dim")}
-    >
-      {summary.tone === "error" && <CircleAlertIcon size={12} className="shrink-0" aria-label="Query failed" />}
-      <span className="truncate">{summary.text}</span>
-    </span>
-  );
-}
-
-function NotebookCell({ id, index, viewport, focused }: { id: TabId; index: number; viewport: number; focused: boolean }) {
+function NotebookCell({ id, index, place, viewport }: CellProps) {
   const previewHeight = useAskAi((s) => (s.state.kind !== "closed" && s.state.session.capture.tabId === id ? s.previewHeight : 0));
   const tab = useWorkspace((s) => s.tabs[id]);
   const active = useWorkspace((s) => activeId(s) === id);
@@ -254,11 +232,7 @@ function NotebookCell({ id, index, viewport, focused }: { id: TabId; index: numb
     () => textOf(id),
     () => textOf(id),
   );
-  const stale = useSyncExternalStore(
-    onStaleInputs,
-    () => staleReason(id),
-    () => staleReason(id),
-  );
+  const stale = useStaleReason(id);
   const cell = useRef<HTMLElement>(null);
   const [focusOnActivate, setFocusOnActivate] = useState(active);
   const [dragged, setDragged] = useState<DraggedHeights>(UNDRAGGED);
@@ -272,11 +246,12 @@ function NotebookCell({ id, index, viewport, focused }: { id: TabId; index: numb
   const shown = console ? shownResult(console.run, picked) : undefined;
   const shownKey = shown ? refKey(shown.meta.ref) : "";
   const chart = useWorkspace((s) => s.resultDisplay[id]?.[shownKey]?.display === "chart");
-  const collapsed = tab?.collapsed === true;
-  const sizing = {
+  const heights = cellHeights({
     viewport,
+    place,
     lines: text.split("\n").length,
     lineHeight: Math.round(codeSize * 1.54),
+    preview: previewHeight,
     results: hasResults
       ? {
           table,
@@ -288,18 +263,8 @@ function NotebookCell({ id, index, viewport, focused }: { id: TabId; index: numb
           chart,
         }
       : null,
-    focused,
-  };
-  const heights = cellHeights({ ...sizing, dragged });
-  // A size the user chose never scrolls the notebook, so only the automatic size keeps the cell in view.
-  const automaticResults = cellHeights({ ...sizing, dragged: UNDRAGGED }).results;
-  const wasFocused = useRef(focused);
-  useEffect(() => {
-    const refocused = wasFocused.current !== focused;
-    wasFocused.current = focused;
-    // The notebook pins a newly focused cell while it grows, so this keeps it in view only through later size changes.
-    if (focused && !refocused) cell.current?.scrollIntoView({ block: "nearest" });
-  }, [focused, automaticResults, viewport, collapsed, index]);
+    dragged,
+  });
   if (!tab) return null;
   const activate = () => {
     setFocusOnActivate(false);
@@ -316,7 +281,7 @@ function NotebookCell({ id, index, viewport, focused }: { id: TabId; index: numb
     value: heights.editor,
     min: EDITOR_MIN,
     max: heights.editorMax,
-    onResize: (px: number | null) => setDragged((current) => ({ ...current, editor: px })),
+    onResize: (px: number | null) => setDragged((current) => ({ ...current, editor: px === null ? null : px - previewHeight })),
   };
   const lowerHandle =
     heights.results === null
@@ -334,26 +299,20 @@ function NotebookCell({ id, index, viewport, focused }: { id: TabId; index: numb
       <section
         ref={cell}
         data-testid={`notebook-cell-${id}`}
+        data-cell={id}
         data-active={active}
-        data-collapsed={collapsed}
-        style={{ scrollMarginBlock: CELL_SCROLL_MARGIN }}
         className={cx("notebook-cell", stale && "notebook-cell-stale", active && "notebook-cell-active")}
         onFocusCapture={() => {
           if (!active) activate();
         }}
       >
-        <div className="notebook-cell-heading">
-          <CollapseButton id={id} collapsed={collapsed} />
-          <CellGrip id={id} index={index} title={tab.title} />
+        <div data-testid={`cell-heading-${id}`} className="notebook-cell-heading" {...dockedHeading(id)}>
+          <DockChevron />
+          <CellNumber id={id} index={index} />
           <CellTitle id={id} index={index} title={tab.title} active={active} cell={cell} onActivate={activate}>
-            {collapsed && (
-              <>
-                <span data-testid={`cell-summary-${id}`} className="min-w-0 flex-1 truncate font-mono text-ui-11 font-normal text-dim">
-                  {firstLine.trim()}
-                </span>
-                {console && <RunStatus id={id} run={console.run} picked={picked} />}
-              </>
-            )}
+            <span data-testid={`cell-summary-${id}`} className="notebook-docked-only min-w-0 flex-1 truncate font-mono text-ui-11 font-normal text-dim">
+              {firstLine.trim()}
+            </span>
             {stale && (
               <span
                 data-testid={`stale-${id}`}
@@ -371,46 +330,48 @@ function NotebookCell({ id, index, viewport, focused }: { id: TabId; index: numb
               aria-label={console?.txn === "Aborted" ? "Transaction aborted" : "Uncommitted transaction"}
             />
           )}
-          <IconButton
-            aria-label="Format SQL"
-            title="Format SQL"
-            onClick={() => {
-              activate();
-              void formatActive();
-            }}
-          >
-            <ListIndentIncreaseIcon size={14} />
-          </IconButton>
-          <IconButton
-            data-testid={active ? (cancellable ? "cancel-btn" : "run-btn") : undefined}
-            data-environment={cancellable ? undefined : (environment ?? undefined)}
-            className={cancellable ? undefined : cx("run-environment", warnsOnRun(environment) && "bg-run hover:bg-run-hover")}
-            aria-label={cancellable ? "Stop" : "Run cell"}
-            title={cancellable ? "Stop" : "Run cell"}
-            disabled={busy && !cancellable}
-            onClick={() => {
-              activate();
-              if (cancellable) cancelActive();
-              else runActive({ kind: "all" });
-            }}
-          >
-            {cancellable ? <SquareIcon fill="currentColor" size={11} /> : <PlayIcon fill="currentColor" size={13} className="text-run-icon" />}
-          </IconButton>
-          <IconButton
-            aria-label="Duplicate cell"
-            title="Duplicate cell"
-            onClick={() => openSqlTab({ db: tab.console.db, schema: tab.console.schema, text, title: `${tab.title} copy` })}
-          >
-            <CopyPlusIcon size={14} />
-          </IconButton>
-          <IconButton aria-label="Close cell" title="Close cell" onClick={() => void closeTab(id)}>
-            <XIcon size={14} />
-          </IconButton>
+          <CellTrail docked={console && <RunStatus testId={`cell-run-status-${id}`} run={console.run} picked={picked} className="notebook-docked-only" />}>
+            <IconButton
+              aria-label="Format SQL"
+              title="Format SQL"
+              onClick={() => {
+                activate();
+                void formatActive();
+              }}
+            >
+              <ListIndentIncreaseIcon size={14} />
+            </IconButton>
+            <IconButton
+              data-testid={active ? (cancellable ? "cancel-btn" : "run-btn") : undefined}
+              data-environment={cancellable ? undefined : (environment ?? undefined)}
+              className={cancellable ? undefined : cx("run-environment", warnsOnRun(environment) && "bg-run hover:bg-run-hover")}
+              aria-label={cancellable ? "Stop" : "Run cell"}
+              title={cancellable ? "Stop" : "Run cell"}
+              disabled={busy && !cancellable}
+              onClick={() => {
+                activate();
+                if (cancellable) cancelActive();
+                else runActive({ kind: "all" });
+              }}
+            >
+              {cancellable ? <SquareIcon fill="currentColor" size={11} /> : <PlayIcon fill="currentColor" size={13} className="text-run-icon" />}
+            </IconButton>
+            <IconButton
+              aria-label="Duplicate cell"
+              title="Duplicate cell"
+              onClick={() => openSqlTab({ db: tab.console.db, schema: tab.console.schema, text, title: `${tab.title} copy` })}
+            >
+              <CopyPlusIcon size={14} />
+            </IconButton>
+            <IconButton aria-label="Close cell" title="Close cell" onClick={() => void closeTab(id)}>
+              <XIcon size={14} />
+            </IconButton>
+          </CellTrail>
         </div>
-        {!collapsed && (
+        <div className="notebook-cell-body">
           <div
             className="notebook-editor"
-            style={{ height: Math.min(heights.editorMax, heights.editor + previewHeight) }}
+            style={{ height: heights.editor }}
             onMouseDownCapture={(event) => {
               if (active || event.button !== 0) return;
               // The preview would take focus itself, then lose it as the shared editor replaces it.
@@ -425,50 +386,46 @@ function NotebookCell({ id, index, viewport, focused }: { id: TabId; index: numb
               <SqlText mode="view" wrap={false} text={text} databaseKind={databaseKind} label={`SQL in ${tab.title}`} testId={`cell-preview-${id}`} />
             )}
           </div>
-        )}
-        {!collapsed && heights.results !== null && (
-          <>
-            <CellResizeHandle {...editorHandle} lineColor="bg-border" />
-            <div
-              className="notebook-results"
-              style={{ height: heights.results }}
-              onMouseDown={() => {
-                if (!active) activate();
-              }}
-            >
-              <ResultsPane tabId={id} />
-            </div>
-          </>
-        )}
+          {heights.results !== null && (
+            <>
+              <CellResizeHandle {...editorHandle} lineColor="bg-border" />
+              <div
+                className="notebook-results"
+                style={{ height: heights.results }}
+                onMouseDown={() => {
+                  if (!active) activate();
+                }}
+              >
+                <ResultsPane tabId={id} />
+              </div>
+            </>
+          )}
+        </div>
       </section>
-      {!collapsed && <CellResizeHandle {...lowerHandle} lineColor="bg-transparent" />}
+      <CellResizeHandle {...lowerHandle} lineColor="bg-transparent" />
       <AddCell after={id} />
     </>
   );
 }
 
-function CellOf(props: { id: TabId; index: number; viewport: number; focused: boolean }) {
+function CellOf(props: CellProps) {
   const map = useWorkspace((s) => isMapCell(s.tabs[props.id]));
   return map ? <MapNotebookCell {...props} /> : <NotebookCell {...props} />;
 }
 
-function useFocusAfterClick(willFocus: (id: TabId) => void) {
+/** The active cell, except that a press holds it until after the click, so the cells never move under the pointer. */
+function useFocusAfterClick() {
   const active = useWorkspace(activeId);
   const [focused, setFocused] = useState(active);
   const pressed = useRef(false);
-  const focus = useEffectEvent((next: TabId | null) => {
-    if (next === focused) return;
-    if (next) willFocus(next);
-    setFocused(next);
-  });
   useLayoutEffect(() => {
-    if (!pressed.current) focus(active);
+    if (!pressed.current) setFocused(active);
   }, [active]);
   useEffect(() => {
     const release = () => {
       if (!pressed.current) return;
       pressed.current = false;
-      setTimeout(() => focus(activeId(useWorkspace.getState())), 0);
+      setTimeout(() => setFocused(activeId(useWorkspace.getState())), 0);
     };
     window.addEventListener("pointerup", release, true);
     window.addEventListener("pointercancel", release, true);
@@ -483,70 +440,94 @@ function useFocusAfterClick(willFocus: (id: TabId) => void) {
   return { focused, onPointerDownCapture };
 }
 
+/** The notebook's inset at one end, with the edges of up to two cells beyond a docked heading. Edges fade in and out. */
+function CellEdges({ side, count }: { side: "above" | "below"; count: number }) {
+  return (
+    <div aria-hidden data-testid={`cell-edges-${side}`} data-count={count} className={`cell-edges cell-edges-${side}`}>
+      <span />
+      <span />
+    </div>
+  );
+}
+
+const NO_EDGES: Edges = { above: 0, below: 0 };
+
+const restsFocus = (frame: HTMLElement) => document.activeElement === document.body || frame.contains(document.activeElement);
+
+function CellStack({ cells }: { cells: readonly TabId[] }) {
+  const frame = useRef<HTMLDivElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const stack = useRef<HTMLDivElement>(null);
+  const wheel = useRef<CellWheel | null>(null);
+  const { focused, onPointerDownCapture } = useFocusAfterClick();
+  const [viewport, setViewport] = useState(0);
+  const [edges, setEdges] = useState(NO_EDGES);
+  useLayoutEffect(() => {
+    const [el, around] = [scroller.current, frame.current];
+    if (!el || !around) return;
+    const turned = new CellWheel(el, around, {
+      go: (id) => {
+        // Typing follows the wheel to the next cell, unless it is going somewhere else, such as the assistant.
+        if (restsFocus(around)) goToCell(id);
+        else useWorkspace.getState().setActive(id);
+      },
+      reduced: () => document.documentElement.dataset.motion === "reduced",
+      onEdges: setEdges,
+    });
+    wheel.current = turned;
+    return () => {
+      wheel.current = null;
+      turned.destroy();
+    };
+  }, []);
+  useLayoutEffect(() => {
+    const [el, content] = [scroller.current, stack.current];
+    if (!el || !content) return;
+    const measure = () => {
+      setViewport(el.clientHeight);
+      wheel.current?.layout();
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    if (focused && cells.includes(focused)) wheel.current?.settle(focused);
+  }, [focused, cells, viewport]);
+  return (
+    <div ref={frame} className="notebook-frame">
+      <div ref={scroller} data-testid="notebook" className="notebook-workspace" onPointerDownCapture={onPointerDownCapture}>
+        <div ref={stack} className="notebook-stack">
+          {cells.map((id, index) => (
+            <CellOf key={id} id={id} index={index} place={{ first: index === 0, last: index === cells.length - 1 }} viewport={viewport} />
+          ))}
+        </div>
+      </div>
+      <CellEdges side="above" count={edges.above} />
+      <CellEdges side="below" count={edges.below} />
+      <CellRail cells={cells} active={focused} />
+    </div>
+  );
+}
+
 const NO_CELLS: TabId[] = [];
-const SCROLL_KEYS = ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"];
-const cellRect = (scroller: HTMLElement, id: TabId) => scroller.querySelector(`[data-testid="notebook-cell-${id}"]`)?.getBoundingClientRect();
-const resizing = (animation: Animation) => animation instanceof CSSTransition && animation.transitionProperty === "height";
 
 export function NotebookWorkspace() {
   const notebook = useWorkspace((s) => shownNotebook(s)?.id);
   const cells = useWorkspace((s) => shownNotebook(s)?.cells ?? NO_CELLS);
-  const scroller = useRef<HTMLDivElement>(null);
-  const settle = useRef<{ id: TabId; anchorTop: number } | null>(null);
-  const { focused, onPointerDownCapture } = useFocusAfterClick((id) => {
-    const el = scroller.current;
-    const rect = el && cellRect(el, id);
-    if (!el || !rect) return;
-    settle.current = { id, anchorTop: rect.top - el.getBoundingClientRect().top };
-    el.dataset.settling = "";
-  });
-  const [viewport, setViewport] = useState(0);
-  useLayoutEffect(() => {
-    const el = scroller.current;
-    if (!el) return;
-    const measure = () => setViewport(el.clientHeight);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
-  useLayoutEffect(() => {
-    const el = scroller.current;
-    if (!el) return;
-    let frame = 0;
-    const step = () => {
-      const pin = settle.current;
-      const rect = pin && cellRect(el, pin.id);
-      if (pin && rect) el.scrollTop += rect.top - el.getBoundingClientRect().top - pinnedTop(pin.anchorTop, rect.height, el.clientHeight, CELL_SCROLL_MARGIN);
-      if (el.getAnimations({ subtree: true }).some(resizing)) frame = requestAnimationFrame(step);
-      else {
-        settle.current = null;
-        delete el.dataset.settling;
-      }
-    };
-    const release = (e: Event) => {
-      if (!(e instanceof KeyboardEvent) || SCROLL_KEYS.includes(e.key)) settle.current = null;
-    };
-    step();
-    const inputs = ["wheel", "touchmove", "keydown"] as const;
-    for (const input of inputs) el.addEventListener(input, release, { passive: true });
-    return () => {
-      cancelAnimationFrame(frame);
-      for (const input of inputs) el.removeEventListener(input, release);
-    };
-  }, [focused]);
-  return (
-    <div ref={scroller} data-testid="notebook" className="notebook-workspace" onPointerDownCapture={onPointerDownCapture}>
-      {cells.length === 0 ? (
+  if (!notebook || cells.length === 0) {
+    return (
+      <div data-testid="notebook" className="notebook-start">
         <StartCommands />
-      ) : (
-        <>
-          {notebook && <ParamsStrip id={notebook} />}
-          {cells.map((id, index) => (
-            <CellOf key={id} id={id} index={index} viewport={viewport} focused={focused === id} />
-          ))}
-        </>
-      )}
+      </div>
+    );
+  }
+  return (
+    <div className="notebook">
+      <ParamsStrip id={notebook} />
+      <CellStack key={notebook} cells={cells} />
     </div>
   );
 }

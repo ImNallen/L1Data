@@ -6,7 +6,7 @@ import { visibleColumns, type ColumnRole, type ErColumn, type ErTable, type Focu
 import type { SchemaMapView } from "./useSchemaMap";
 import { fitViewport, fitWidth, followBox, showRect, zoomViewport, type Point, type Rect, type Size, type Viewport } from "./viewport";
 
-export type CanvasMode = { opens: "fitWidth" | "actualSize"; wheel: "scrollsPage" | "pans" };
+export type CanvasMode = { opens: "fitWidth" | "actualSize"; wheel: "movesCells" | "pans" };
 
 const COMPACT = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 export const compactCount = (n: number) => COMPACT.format(n).replace("K", "k");
@@ -183,14 +183,12 @@ function useFollowBox(focus: Focus | null, focusRect: Rect | undefined, box: Siz
 export function SchemaCanvas({
   map,
   mode,
-  height,
   testId,
   label,
   gestureHint,
 }: {
   map: SchemaMapView;
   mode: CanvasMode;
-  height: number | "fill";
   testId: string;
   label: string;
   gestureHint?: string;
@@ -229,10 +227,10 @@ export function SchemaCanvas({
   useEffect(() => {
     const el = canvas.current;
     if (!el) return;
-    // React's wheel listener is passive, and a zoom must keep the notebook from scrolling.
+    // React's wheel listener is passive, and a zoom must keep the notebook on its cell.
     const onWheel = (e: WheelEvent) => {
       const zooms = e.ctrlKey || e.metaKey;
-      if (!zooms && mode.wheel === "scrollsPage") return;
+      if (!zooms && mode.wheel === "movesCells") return;
       e.preventDefault();
       const r = el.getBoundingClientRect();
       if (zooms) setViewport((v) => zoomViewport(v, Math.exp(Math.max(-0.2, Math.min(0.2, -e.deltaY / 100))), { x: e.clientX - r.left, y: e.clientY - r.top }));
@@ -305,7 +303,7 @@ export function SchemaCanvas({
   const m = layout?.metrics;
 
   return (
-    <div className="relative h-full" style={height === "fill" ? undefined : { height }}>
+    <div className="relative h-full">
       <div
         ref={canvas}
         data-testid={testId}

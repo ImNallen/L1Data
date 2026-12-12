@@ -110,8 +110,8 @@ function sameKind(old: Tab | undefined, meta: CellMeta): old is Tab {
 }
 
 /**
- * A cell the file does not title takes a new cell's title, or keeps the one `reuse` gave the cell at its place, as it keeps
- * that cell's collapse. A table cell browses only on a connection.
+ * A cell the file does not title takes a new cell's title, or keeps the one `reuse` gave the cell at its place. A table cell
+ * browses only on a connection.
  */
 function cellTabs(cells: readonly NotebookCell[], db: DatabaseRef | null, reuse: readonly (Tab | undefined)[] = []): Tab[] {
   const tabs: Tab[] = [];
@@ -126,7 +126,6 @@ function cellTabs(cells: readonly NotebookCell[], db: DatabaseRef | null, reuse:
       console: { db, mode: meta.manual ? "Manual" : "AutoCommit", ...(meta.schema && { schema: meta.schema }) },
       table,
       ...(meta.map && { map: { columns: meta.map.columns } }),
-      ...(old?.collapsed && { collapsed: true }),
     });
   });
   return tabs;

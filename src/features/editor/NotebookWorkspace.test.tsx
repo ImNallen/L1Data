@@ -8,7 +8,7 @@ import type { ConsoleState, ResultMeta, TabId } from "../../ipc/bindings";
 import { useLive } from "../../state/live";
 import { dropRowCaches } from "../../state/rowCache";
 import { activeId, useWorkspace, type Tab } from "../../state/workspace";
-import { cellNavigation, focusActiveCell, goToCell } from "../notebooks/cellNavigation";
+import { cellNavigation, focusActiveCell } from "../notebooks/cellNavigation";
 import { cursorOf, docOf, dropEditor, editorStateOf, installEditorBehavior, moveCursor, seedEditor } from "./editorStates";
 import { NotebookWorkspace } from "./NotebookWorkspace";
 import { connectionConfig } from "../../testing/connections";
@@ -18,10 +18,9 @@ const IDS = ["a", "b"];
 const db = { connectionId: "c1", database: "shop" };
 const FIVE_LINES = "SELECT\n  id,\n  name\nFROM\n  customers";
 
-const FILLED = 672;
-const PAGER = 36;
-const COMPACT = 320 + PAGER;
 const EDITOR = 128;
+/** The first cell's room for results in an 858 px notebook, with its neighbor docked: the last cell has 25 px less. */
+const FILLED = 604;
 
 let viewport = 858;
 let notifyResize: () => void = () => {};
@@ -142,17 +141,17 @@ it("lays out an inactive cell's SQL unwrapped, as its editor does", async () => 
 it("steps the query height with the arrow keys and returns to automatic on double-click", async () => {
   await renderNotebook();
   const handle = screen.getByRole("separator", { name: "Resize query in Cell a" });
-  expect(editorHeight("a")).toBe(EDITOR);
+  const automatic = editorHeight("a");
 
   fireEvent.keyDown(handle, { key: "ArrowDown" });
-  expect(editorHeight("a")).toBe(EDITOR + 8);
-  expect(handle.getAttribute("aria-valuenow")).toBe(String(EDITOR + 8));
+  expect(editorHeight("a")).toBe(automatic + 8);
+  expect(handle.getAttribute("aria-valuenow")).toBe(String(automatic + 8));
   fireEvent.keyDown(handle, { key: "ArrowUp" });
   fireEvent.keyDown(handle, { key: "ArrowUp" });
-  expect(editorHeight("a")).toBe(EDITOR - 8);
+  expect(editorHeight("a")).toBe(automatic - 8);
 
   fireEvent.doubleClick(handle);
-  expect(editorHeight("a")).toBe(EDITOR);
+  expect(editorHeight("a")).toBe(automatic);
 });
 
 it("drags the handle under the query from the height on screen, and shrinks automatic results to match", async () => {
@@ -183,7 +182,7 @@ it("keeps following the viewport after presses that never moved the pointer", as
   }
   resizeViewport(1058);
 
-  expect(resultsHeight("a")).toBe(1000 - EDITOR);
+  expect(resultsHeight("a")).toBe(FILLED + 200);
 });
 
 it("stops a dragged result at the room left in the viewport and returns to automatic on double-click", async () => {
@@ -217,13 +216,15 @@ it("resizes the query from the handle under the cell while no results show", asy
   expect(screen.getAllByRole("separator", { name: "Resize query in Cell a" })).toHaveLength(1);
 });
 
-it("grows and shrinks the focused cell's results with the notebook", async () => {
+it("grows and shrinks both cells with the notebook, whichever is active", async () => {
   withRowCounts({ a: [1000], b: [1000] });
   await renderNotebook();
-  expect(resultsHeights()).toEqual([FILLED, COMPACT]);
+  expect(resultsHeights()).toEqual([FILLED, FILLED - 25]);
 
   resizeViewport(1058);
-  expect(resultsHeights()).toEqual([1000 - EDITOR, COMPACT]);
+  expect(resultsHeights()).toEqual([FILLED + 200, FILLED + 175]);
+  act(() => useWorkspace.getState().setActive("b"));
+  expect(resultsHeights()).toEqual([FILLED + 200, FILLED + 175]);
 });
 
 it("gives a batch the space of its largest result", async () => {
@@ -232,37 +233,48 @@ it("gives a batch the space of its largest result", async () => {
   expect(resultsHeight("a")).toBe(FILLED);
 });
 
-it("sizes a paged query to one page and its pager, not to every stored row", async () => {
-  useWorkspace.setState({ settings: { ...useWorkspace.getState().settings, tablePageSize: 10 } });
-  withRowCounts({ a: [1000], b: [10] });
+it("turns to a pressed cell only after the click, so it stays under the pointer", async () => {
+  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
+    return this.dataset.cell === "b" ? 500 : 8;
+  });
+  document.documentElement.dataset.motion = "reduced";
   await renderNotebook();
-  expect(resultsHeights()).toEqual([80 + 10 * 24 + PAGER, 80 + 10 * 24]);
-});
-
-it("leaves a result that shows no pager no room for one", async () => {
-  useWorkspace.setState({ settings: { ...useWorkspace.getState().settings, tablePageSize: 100 } });
-  withRowCounts({ a: [10], b: [11] });
-  await renderNotebook();
-  expect(resultsHeights()).toEqual([80 + 10 * 24, 80 + 10 * 24 + PAGER]);
-});
-
-it("holds both cells' sizes through a press on an inactive cell until after the click", async () => {
-  withRowCounts({ a: [1000], b: [1000] });
-  await renderNotebook();
-  const target = cell("b").querySelector(".notebook-results") as HTMLElement;
-
+  const notebook = screen.getByTestId("notebook");
+  const target = cell("b").querySelector(".cm-line") as HTMLElement;
   fireEvent.pointerDown(target);
   fireEvent.mouseDown(target);
-  expect(activeId(useWorkspace.getState())).toBe("b");
-  expect(resultsHeights()).toEqual([FILLED, COMPACT]);
-
-  fireEvent.mouseUp(target);
-  fireEvent.pointerUp(target);
-  fireEvent.click(target);
-  expect(resultsHeights()).toEqual([FILLED, COMPACT]);
-
+  expect([activeId(useWorkspace.getState()), notebook.scrollTop]).toEqual(["b", 0]);
+  fireEvent.pointerUp(notebook);
   await afterClick();
-  expect(resultsHeights()).toEqual([COMPACT, FILLED]);
+  expect(notebook.scrollTop).toBe(425);
+
+  act(() => useWorkspace.getState().setActive("a"));
+  expect(notebook.scrollTop).toBe(0);
+  delete document.documentElement.dataset.motion;
+});
+
+describe("the wheel", () => {
+  const notch = async (deltaY: number) => {
+    fireEvent.wheel(screen.getByTestId("notebook"), { deltaY });
+    await act(() => new Promise((resolve) => setTimeout(resolve, 80)));
+  };
+
+  it("moves typing to the next cell, and back", async () => {
+    await renderNotebook();
+    await notch(100);
+    expect([activeId(useWorkspace.getState()), document.activeElement]).toEqual(["b", cell("b").querySelector(".cm-content")]);
+    await notch(-100);
+    expect([activeId(useWorkspace.getState()), document.activeElement]).toEqual(["a", cell("a").querySelector(".cm-content")]);
+  });
+
+  it("leaves typing where it is outside the notebook", async () => {
+    await renderNotebook();
+    const chat = document.body.appendChild(document.createElement("textarea"));
+    act(() => chat.focus());
+    await notch(100);
+    expect([activeId(useWorkspace.getState()), document.activeElement]).toEqual(["b", chat]);
+    chat.remove();
+  });
 });
 
 it("focuses the editor at the clicked spot on one click into an inactive cell's SQL", async () => {
@@ -284,141 +296,6 @@ it("focuses the editor at the clicked spot on one click into an inactive cell's 
   expect(activeId(useWorkspace.getState())).toBe("b");
   expect(document.activeElement).toBe(within(cell("b")).getByTestId("sql-editor").querySelector(".cm-content"));
   expect(cursorOf(editorStateOf("b"))).toEqual({ line: 3, col: 3 });
-});
-
-it("keeps a clicked cell in place while the cell above it shrinks, instead of snapping it into view", async () => {
-  withRowCounts({ a: [1000], b: [1000] });
-  await renderNotebook();
-  const notebook = screen.getByTestId("notebook");
-  let scrollTop = 1000;
-  Object.defineProperty(notebook, "scrollTop", {
-    get: () => scrollTop,
-    set: (px: number) => {
-      scrollTop = px;
-    },
-  });
-  vi.spyOn(cell("b"), "getBoundingClientRect").mockImplementation(() => DOMRect.fromRect({ y: resultsHeight("a") + 828 - scrollTop, height: 300 }));
-  const scroll = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
-  const target = cell("b").querySelector(".notebook-results") as HTMLElement;
-  expect(cell("b").getBoundingClientRect().top).toBe(500);
-
-  fireEvent.pointerDown(target);
-  fireEvent.mouseDown(target);
-  fireEvent.pointerUp(target);
-  await afterClick();
-
-  expect(resultsHeights()).toEqual([COMPACT, FILLED]);
-  expect(cell("b").getBoundingClientRect().top).toBe(500);
-  expect(scroll).not.toHaveBeenCalled();
-});
-
-it("resizes straight away when a cell activates without a press", async () => {
-  withRowCounts({ a: [1000], b: [1000] });
-  await renderNotebook();
-  await act(async () => {
-    useWorkspace.getState().setActive("b");
-  });
-  expect(resultsHeights()).toEqual([COMPACT, FILLED]);
-});
-
-it("keeps the notebook still through a drag and reset of the focused cell, and follows the viewport after", async () => {
-  withRowCounts({ a: [1000] });
-  await renderNotebook();
-  const scroll = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
-  const handle = within(cell("a")).getByTestId("cell-editor-resize");
-
-  fireEvent.pointerDown(handle, { button: 0, clientY: 100 });
-  fireEvent.pointerMove(handle, { clientY: 160 });
-  expect(editorHeight("a")).toBe(EDITOR + 60);
-  fireEvent.pointerUp(handle, { clientY: 160 });
-  fireEvent.doubleClick(handle);
-  expect(editorHeight("a")).toBe(EDITOR);
-  expect(scroll).not.toHaveBeenCalled();
-
-  resizeViewport(1058);
-  expect(scroll.mock.contexts).toEqual([cell("a")]);
-});
-
-it("holds the notebook's end under the pointer when a drag that shrank the last cell ends", async () => {
-  withRowCounts({ a: [1000], b: [1000] });
-  await renderNotebook();
-  const notebook = screen.getByTestId("notebook");
-  // jsdom has no layout, so the notebook's height is the last cell's results, the CSS drag slack, and a fixed rest.
-  const scrollHeight = () => 1500 + resultsHeight("b") + (parseFloat(notebook.style.getPropertyValue("--notebook-drag-slack")) || 0);
-  let scrollTop = 0;
-  Object.defineProperty(notebook, "scrollHeight", { get: scrollHeight });
-  Object.defineProperty(notebook, "scrollTop", {
-    get: () => (scrollTop = Math.min(scrollTop, scrollHeight() - viewport)),
-    set: (px: number) => {
-      scrollTop = px;
-    },
-  });
-  notebook.scrollTop = 10_000;
-  const end = notebook.scrollTop;
-  const handle = screen.getByRole("separator", { name: "Resize results in Cell b" });
-
-  fireEvent.pointerDown(handle, { button: 0, clientY: 500 });
-  fireEvent.pointerMove(handle, { clientY: 400 });
-  expect(resultsHeight("b")).toBe(COMPACT - 100);
-  fireEvent.pointerUp(handle, { clientY: 400 });
-  expect(notebook.scrollTop).toBe(end);
-
-  notebook.scrollTop = end - 300;
-  fireEvent.scroll(notebook);
-  expect(notebook.scrollHeight).toBe(1500 + COMPACT - 100);
-});
-
-it("keeps the slack a released drag left behind when the next drag on the last cell starts", async () => {
-  withRowCounts({ a: [1000], b: [1000] });
-  await renderNotebook();
-  const notebook = screen.getByTestId("notebook");
-  const scrollHeight = () => 1500 + resultsHeight("b") + (parseFloat(notebook.style.getPropertyValue("--notebook-drag-slack")) || 0);
-  let scrollTop = 0;
-  Object.defineProperty(notebook, "scrollHeight", { get: scrollHeight });
-  Object.defineProperty(notebook, "scrollTop", {
-    get: () => (scrollTop = Math.min(scrollTop, scrollHeight() - viewport)),
-    set: (px: number) => {
-      scrollTop = px;
-    },
-  });
-  notebook.scrollTop = 10_000;
-  const end = notebook.scrollTop;
-  const handle = screen.getByRole("separator", { name: "Resize results in Cell b" });
-  fireEvent.pointerDown(handle, { button: 0, clientY: 500 });
-  fireEvent.pointerMove(handle, { clientY: -10_000 });
-  fireEvent.pointerUp(handle, { clientY: -10_000 });
-  expect(notebook.scrollTop).toBe(end);
-
-  fireEvent.pointerDown(handle, { button: 0, clientY: 300 });
-  expect(notebook.scrollTop).toBe(end);
-  fireEvent.pointerUp(handle, { clientY: 300 });
-  expect(notebook.scrollTop).toBe(end);
-});
-
-it("scrolls only as far as keeps a handle in view while the arrow keys step it", async () => {
-  withRowCounts({ a: [1000] });
-  await renderNotebook();
-  const scroll = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
-  const handle = screen.getByRole("separator", { name: "Resize query in Cell a" });
-
-  fireEvent.keyDown(handle, { key: "ArrowDown" });
-  expect(editorHeight("a")).toBe(EDITOR + 8);
-  expect(scroll.mock.contexts).toEqual([handle]);
-  expect(scroll.mock.calls).toEqual([[{ block: "nearest" }]]);
-});
-
-it("follows a focused cell's results while they grow, and stops once they reach the viewport", async () => {
-  withRowCounts({ a: [2] });
-  await renderNotebook();
-  const scroll = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
-
-  act(() => withRowCounts({ a: [1000] }));
-  expect(resultsHeight("a")).toBe(FILLED);
-  expect(scroll).toHaveBeenCalledTimes(1);
-
-  act(() => withRowCounts({ a: [2000] }));
-  act(() => withRowCounts({ a: [3000] }));
-  expect(scroll).toHaveBeenCalledTimes(1);
 });
 
 it("marks a cell stale once a cell its run inlined changes, and says which one", async () => {
@@ -448,33 +325,13 @@ it("colors a cell's Run button by its connection's environment", async () => {
   expect(run.dataset.environment).toBe("Production");
 });
 
-it("keeps a cell's Run button neutral when its connection has no environment", async () => {
-  useWorkspace.setState({ configs: { c1: { ...connectionConfig("c1", "dev"), environment: null } } });
-  await renderNotebook();
-  const run = within(cell("a")).getByRole("button", { name: "Run cell" });
-  expect(run.classList.contains("bg-run")).toBe(false);
-});
-
-describe("a collapsed cell", () => {
-  const toggle = (id: TabId) => within(cell(id)).getByRole("button", { name: /^(Collapse|Expand) cell$/ });
-
-  it("shows only its header with its first SQL line and row count, and opens again from the chevron", async () => {
+describe("a cell's heading", () => {
+  it("sums the cell up while it is docked: its first SQL line and its last run", async () => {
     seedEditor("b", "\n  \n  SELECT id, name FROM customers\nWHERE id > 1");
     withRowCounts({ b: [60] });
     await renderNotebook();
-    expect(within(cell("b")).queryByTestId(`cell-summary-b`)).toBeNull();
-
-    fireEvent.click(toggle("b"));
-    expect([toggle("b").getAttribute("aria-label"), toggle("b").getAttribute("aria-expanded")]).toEqual(["Expand cell", "false"]);
-    expect(cell("b").querySelector(".notebook-editor, .notebook-results")).toBeNull();
-    expect(screen.queryAllByRole("separator").filter((s) => s.getAttribute("aria-label")?.endsWith("in Cell b"))).toEqual([]);
-    expect(within(cell("b")).getByTestId("tab-b").textContent).toBe("Cell bSELECT id, name FROM customers60 rows · 5 ms");
-    expect(cell("a").querySelector(".notebook-editor")).not.toBeNull();
-
-    fireEvent.click(toggle("b"));
-    expect([toggle("b").getAttribute("aria-label"), toggle("b").getAttribute("aria-expanded")]).toEqual(["Collapse cell", "true"]);
-    expect(cell("b").querySelector(".notebook-editor")).not.toBeNull();
-    expect(resultsHeight("b")).toBeGreaterThan(0);
+    expect(within(cell("b")).getByTestId("tab-b").textContent).toBe("Cell bSELECT id, name FROM customers");
+    expect(within(cell("b")).getByTestId("cell-run-status-b").textContent).toBe("60 rows · 5 ms");
   });
 
   it("shows a failed run's error in its header instead of the row count", async () => {
@@ -489,23 +346,30 @@ describe("a collapsed cell", () => {
     };
     useLive.setState({ consoles: { b: { ...useLive.getState().consoles.b!, run: failed } } });
     await renderNotebook();
-    fireEvent.click(toggle("b"));
 
     const status = within(cell("b")).getByTestId("cell-run-status-b");
     expect(status.textContent).toBe('relation "nope" does not exist');
     expect(status.className).toContain("text-danger");
   });
 
-  it("stays collapsed when its header activates it", async () => {
-    act(() => useWorkspace.getState().setCollapsed(["b"], true));
+  it("goes to its cell when docked, with typing in it, and not before the click", async () => {
+    // Each cell is 467 px tall with 25 px between them, so the first is docked once the second is at rest below it.
+    vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
+      return this.dataset.cell === "b" ? 500 : 8;
+    });
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.dataset.cell ? 467 : 0;
+    });
+    document.documentElement.dataset.motion = "reduced";
     await renderNotebook();
-    fireEvent.click(within(cell("b")).getByTestId("tab-b"));
-    await afterClick();
-    expect([activeId(useWorkspace.getState()), toggle("b").getAttribute("aria-expanded"), cell("b").querySelector(".notebook-editor")]).toEqual([
-      "b",
-      "false",
-      null,
-    ]);
+    act(() => useWorkspace.getState().setActive("b"));
+    expect([cell("a").dataset.docked, cell("b").dataset.docked]).toEqual(["above", undefined]);
+    const status = within(cell("a")).getByTestId("cell-heading-a");
+    expect(fireEvent.mouseDown(status)).toBe(false);
+    expect(activeId(useWorkspace.getState())).toBe("b");
+    fireEvent.click(status);
+    expect([activeId(useWorkspace.getState()), document.activeElement]).toEqual(["a", cell("a").querySelector(".cm-content")]);
+    delete document.documentElement.dataset.motion;
   });
 });
 
@@ -535,15 +399,6 @@ describe("arrow keys at a cell's edge", () => {
     expect(activeId(useWorkspace.getState())).toBe("a");
     expect(cursor("a")).toEqual({ line: 5, col: 3 });
     expect(document.activeElement).toBe(content("a"));
-  });
-
-  it("expands a collapsed cell it moves into", async () => {
-    act(() => useWorkspace.getState().setCollapsed(["b"], true));
-    await renderNotebook();
-    act(() => moveCursor("a", lineStart("a", 5) + 4));
-    fireEvent.keyDown(content("a"), { key: "ArrowDown" });
-    expect([activeId(useWorkspace.getState()), cursor("b"), document.activeElement]).toEqual(["b", { line: 1, col: 5 }, content("b")]);
-    expect(within(cell("b")).getByRole("button", { name: "Collapse cell" }).getAttribute("aria-expanded")).toBe("true");
   });
 
   it("keeps the column within a shorter line", async () => {
@@ -604,20 +459,8 @@ describe("arrow keys at a cell's edge", () => {
 });
 
 describe("moving a cell", () => {
-  const order = () => screen.getAllByTestId(/^notebook-cell-/).map((el) => el.dataset.testid?.slice("notebook-cell-".length));
-  const number = (id: TabId) => screen.getByTestId(`cell-grip-${id}`).textContent;
-  const dropLine = () => document.querySelector<HTMLElement>('[data-testid="cell-drop-line"]');
-  const RECTS: Record<string, DOMRect> = {
-    notebook: DOMRect.fromRect({ y: 0, width: 800, height: 858 }),
-    "notebook-cell-a": DOMRect.fromRect({ x: 24, y: 100, width: 752, height: 200 }),
-    "notebook-cell-b": DOMRect.fromRect({ x: 24, y: 328, width: 752, height: 200 }),
-  };
-
-  beforeEach(() => {
-    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
-      return RECTS[this.getAttribute("data-testid") ?? ""] ?? DOMRect.fromRect();
-    });
-  });
+  const order = () => screen.getAllByTestId(/^notebook-cell-/).map((el) => el.dataset.cell);
+  const number = (id: TabId) => screen.getByTestId(`cell-number-${id}`).textContent;
 
   it("moves the cell with ⌥↓ and ⌥↑ on its focused title, keeps the title focused, and leaves plain arrows to move focus", async () => {
     await renderNotebook();
@@ -634,65 +477,79 @@ describe("moving a cell", () => {
     fireEvent.keyDown(b, { key: "ArrowDown", altKey: true });
     expect([order(), activeId(useWorkspace.getState()), document.activeElement]).toEqual([["a", "b"], "b", b]);
   });
+});
 
-  it("drags a cell by its number past the middle of another and drops it there, with a line where it will land", async () => {
+describe("the cell rail", () => {
+  const order = () => screen.getAllByTestId(/^notebook-cell-/).map((el) => el.dataset.cell);
+  const dropLine = () => document.querySelector<HTMLElement>('[data-testid="cell-drop-line"]');
+  const row = (id: TabId) => screen.getByTestId(`cell-list-row-${id}`);
+  const RECTS: Record<string, DOMRect> = {
+    "cell-list": DOMRect.fromRect({ x: 500, y: 100, width: 276, height: 74 }),
+    "cell-list-row-a": DOMRect.fromRect({ x: 506, y: 106, width: 264, height: 30 }),
+    "cell-list-row-b": DOMRect.fromRect({ x: 506, y: 138, width: 264, height: 30 }),
+  };
+
+  beforeEach(() => {
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return RECTS[this.getAttribute("data-testid") ?? ""] ?? DOMRect.fromRect();
+    });
+  });
+
+  const openList = async () => {
     await renderNotebook();
-    const grip = screen.getByTestId("cell-grip-a");
+    fireEvent.pointerEnter(screen.getByTestId("cell-rail"), { pointerType: "mouse" });
+    await screen.findByTestId("cell-list");
+  };
 
-    fireEvent.pointerDown(grip, { button: 0, clientY: 120 });
-    fireEvent.pointerMove(grip, { clientY: 122 });
-    expect(cell("a").hasAttribute("data-dragging")).toBe(false);
-    fireEvent.pointerMove(grip, { clientY: 400 });
-    expect([cell("a").hasAttribute("data-dragging"), dropLine()]).toEqual([true, null]);
-    fireEvent.pointerMove(grip, { clientY: 450 });
-    expect(dropLine()?.style.top).toBe("542px");
+  it("has a tick per cell that goes to it, and none for a single cell", async () => {
+    await renderNotebook();
+    fireEvent.click(screen.getByRole("button", { name: "Go to cell 02, Cell b" }));
+    expect([activeId(useWorkspace.getState()), screen.getByTestId("cell-tick-b").dataset.active]).toEqual(["b", "true"]);
+    act(() => useWorkspace.setState(cellsState([tab("a")])));
+    expect(screen.queryByTestId("cell-rail")).toBeNull();
+  });
 
-    fireEvent.pointerUp(grip);
-    expect([order(), number("a"), activeId(useWorkspace.getState()), dropLine(), cell("a").hasAttribute("data-dragging")]).toEqual([
+  it("marks a stale cell", async () => {
+    useWorkspace.getState().setRunSources("a", [{ name: "Cell b", text: "SELECT 1" }]);
+    await renderNotebook();
+    expect([screen.getByTestId("cell-tick-a").dataset.state, screen.getByTestId("cell-tick-b").dataset.state]).toEqual(["stale", "ok"]);
+  });
+
+  it("lists the cells with their last runs, and goes to the one clicked", async () => {
+    withRowCounts({ b: [60] });
+    await openList();
+    expect([row("a").textContent, row("b").textContent]).toEqual(["01Cell a", "02Cell b60 rows · 5 ms"]);
+    fireEvent.click(row("b"));
+    expect([activeId(useWorkspace.getState()), document.activeElement]).toEqual(["b", cell("b").querySelector(".cm-content")]);
+  });
+
+  it("moves a dragged cell where the line shows, and puts typing in it", async () => {
+    await openList();
+    fireEvent.pointerDown(row("a"), { button: 0, clientY: 120 });
+    fireEvent.pointerMove(row("a"), { clientY: 122 });
+    expect(row("a").hasAttribute("data-dragging")).toBe(false);
+    fireEvent.pointerMove(row("a"), { clientY: 150 });
+    expect([row("a").hasAttribute("data-dragging"), dropLine()]).toEqual([true, null]);
+    fireEvent.pointerMove(row("a"), { clientY: 160 });
+    expect(dropLine()?.style.top).toBe("169px");
+    fireEvent.pointerUp(row("a"));
+    expect([order(), activeId(useWorkspace.getState()), document.activeElement, dropLine()]).toEqual([
       ["b", "a"],
-      "02",
       "a",
+      cell("a").querySelector(".cm-content"),
       null,
-      false,
     ]);
   });
 
-  it("hands typing focus to the cell a drag moves: its editor, or its title while it is collapsed", async () => {
-    const dragAbove = (id: TabId) => {
-      const grip = screen.getByTestId(`cell-grip-${id}`);
-      fireEvent.pointerDown(grip, { button: 0, clientY: 340 });
-      fireEvent.pointerMove(grip, { clientY: 150 });
-      fireEvent.pointerUp(grip);
-    };
-    await renderNotebook();
-    act(() => cell("a").querySelector<HTMLElement>(".cm-content")!.focus());
-    dragAbove("b");
-    expect([order(), activeId(useWorkspace.getState()), document.activeElement]).toEqual([["b", "a"], "b", cell("b").querySelector(".cm-content")]);
-
-    act(() => useWorkspace.getState().moveCell("a", 0));
-    act(() => useWorkspace.getState().setCollapsed(["b"], true));
-    act(() => cell("a").querySelector<HTMLElement>(".cm-content")!.focus());
-    dragAbove("b");
-    expect([order(), document.activeElement]).toEqual([["b", "a"], screen.getByTestId("tab-b")]);
-  });
-
-  it("puts the cell back on Esc, and changes nothing for a drop where the cell already is", async () => {
-    await renderNotebook();
-    const grip = screen.getByTestId("cell-grip-b");
+  it("puts the cell back on Esc", async () => {
+    await openList();
     const { notebooks } = useWorkspace.getState();
-
-    fireEvent.pointerDown(grip, { button: 0, clientY: 340 });
-    fireEvent.pointerMove(grip, { clientY: 150 });
-    expect(dropLine()?.style.top).toBe("86px");
+    fireEvent.pointerDown(row("b"), { button: 0, clientY: 150 });
+    fireEvent.pointerMove(row("b"), { clientY: 110 });
+    expect(dropLine()).not.toBeNull();
     fireEvent.keyDown(window, { key: "Escape" });
-    expect([dropLine(), cell("b").hasAttribute("data-dragging")]).toEqual([null, false]);
-    fireEvent.pointerMove(grip, { clientY: 160 });
-    fireEvent.pointerUp(grip);
-
-    fireEvent.pointerDown(grip, { button: 0, clientY: 340 });
-    fireEvent.pointerMove(grip, { clientY: 400 });
-    fireEvent.pointerUp(grip);
-    expect([order(), useWorkspace.getState().notebooks]).toEqual([["a", "b"], notebooks]);
+    expect(dropLine()).toBeNull();
+    fireEvent.pointerUp(row("b"));
     expect(useWorkspace.getState().notebooks).toBe(notebooks);
   });
 });
@@ -718,7 +575,7 @@ describe("a schema map cell", () => {
       within(cell("m").querySelector<HTMLElement>(".notebook-cell-heading")!)
         .getAllByRole("button")
         .map((b) => b.getAttribute("aria-label") ?? b.textContent),
-    ).toEqual(["Collapse cell", "shop · salesSchema map", "Refresh catalog", "Open full view", "Close cell"]);
+    ).toEqual(["shop · salesSchema map", "Refresh catalog", "Open full view", "Close cell"]);
     expect([body().tabIndex, body().getAttribute("aria-label")]).toEqual([0, "Schema map of sales"]);
     expect([cell("m").querySelector(".notebook-editor"), docOf("m")]).toEqual([null, undefined]);
   });
@@ -735,9 +592,6 @@ describe("a schema map cell", () => {
     act(() => moveCursor("a", editorStateOf("a").doc.length));
     fireEvent.keyDown(cell("a").querySelector(".cm-content")!, { key: "ArrowDown" });
     expect([activeId(useWorkspace.getState()), document.activeElement, docOf("m")]).toEqual(["m", body(), undefined]);
-    act(() => useWorkspace.getState().setCollapsed(["m"], true));
-    act(() => goToCell("m"));
-    expect([useWorkspace.getState().tabs.m?.collapsed, document.activeElement]).toEqual([undefined, body()]);
     act(() => screen.getByTestId("tab-a").focus());
     act(() => useWorkspace.getState().setActive("m"));
     act(() => focusActiveCell());

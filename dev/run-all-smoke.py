@@ -63,10 +63,16 @@ class Check:
         self.ab('screenshot', str(self.out / (name + '.png')))
 
     def click(self, testid):
+        # The cells glide for a moment when another becomes active, and a click would land on whatever passes by.
+        self.at_rest()
         self.ab('find', 'testid', testid, 'click')
+
+    def at_rest(self):
+        self.ab('wait', '--fn', 'document.querySelector(\'[data-testid="notebook"][data-moving]\') === null')
 
     def edit(self, tab, sql):
         self.click('tab-' + tab)
+        self.at_rest()
         self.ab('click', '[data-testid="notebook-cell-' + tab + '"] [data-testid="sql-editor"] .cm-content')
         self.ab('press', self.mod + '+a')
         self.ab('keyboard', 'inserttext', sql)
@@ -78,12 +84,8 @@ class Check:
         self.click('command-item-' + command)
 
     def reveal(self, tab):
-        self.evaluate('''(() => {
-            const notebook = document.querySelector('[data-testid="notebook"]');
-            const cell = document.querySelector(''' + json.dumps('[data-testid="notebook-cell-' + tab + '"]') + ''');
-            notebook.scrollTop += cell.getBoundingClientRect().top - notebook.getBoundingClientRect().top - 120;
-            return true;
-        })()''')
+        self.evaluate('document.querySelector(' + json.dumps('[data-testid="cell-tick-' + tab + '"]') + ').click() ?? true')
+        self.at_rest()
 
     def runs(self):
         return {c['tabId']: c['run'] for c in self.invoke('app_boot')['consoles']}

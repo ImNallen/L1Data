@@ -54,11 +54,8 @@ type TableBrowse = { schema: string; table: string; page: number; query: TableQu
 
 export type { MapCell };
 
-/**
- * One cell of a notebook. A file belongs to the notebook, not to a cell. A `collapsed` cell shows only its header; the
- * workspace keeps it, the notebook file never does.
- */
-export type Tab = { id: TabId; title: string; console: ConsoleTarget; table: TableBrowse | null; map?: MapCell; collapsed?: true };
+/** One cell of a notebook. A file belongs to the notebook, not to a cell. */
+export type Tab = { id: TabId; title: string; console: ConsoleTarget; table: TableBrowse | null; map?: MapCell };
 export type SqlTab = Tab & { map?: undefined };
 /** A tab bound to a table. Its console always names a database. */
 export type TableTab = SqlTab & { table: TableBrowse; console: ConsoleTarget & { db: DatabaseRef } };
@@ -172,7 +169,6 @@ export function tabFromSnapshot(t: TabSnapshot, configs: Record<ConnectionId, Co
     console: { db, mode: t.console.mode, ...(t.console.schema && { schema: t.console.schema }) },
     table,
     ...(t.map && { map: { columns: t.map.columns } }),
-    ...(t.collapsed && { collapsed: true }),
   };
 }
 
@@ -296,7 +292,7 @@ export function workspaceSnapshot(s: Pick<WorkspaceData, "tabs" | "notebooks" | 
         console: { connectionId: db?.connectionId ?? null, database: db?.database ?? null, schema: t.console.schema ?? null, mode },
         table: t.table && { schema: t.table.schema, table: t.table.table, page: t.table.page, query: t.table.query },
         file: null,
-        collapsed: t.collapsed === true,
+        collapsed: false,
         map: t.map ? { columns: t.map.columns } : null,
       },
     ];
@@ -374,7 +370,6 @@ type WorkspaceActions = {
   /** A blank title keeps the old one. */
   renameNotebook(id: NotebookId, title: string): void;
   renameTab(id: TabId, title: string): void;
-  setCollapsed(ids: readonly TabId[], collapsed: boolean): void;
   setMapColumns(id: TabId, columns: MapColumns): void;
   /** A cell's database is its notebook's, so a patch never moves it. */
   patchConsole(id: TabId, patch: Partial<Pick<ConsoleTarget, "mode" | "schema">>): void;
@@ -579,16 +574,6 @@ export const useWorkspace = create<WorkspaceData & WorkspaceActions>()((set, get
     set((s) => {
       const t = s.tabs[id];
       return t ? { tabs: { ...s.tabs, [id]: { ...t, title } } } : {};
-    }),
-  setCollapsed: (ids, collapsed) =>
-    set((s) => {
-      const changed = ids.flatMap((id) => {
-        const t = s.tabs[id];
-        if (!t || (t.collapsed === true) === collapsed) return [];
-        const { collapsed: _, ...expanded } = t;
-        return [[id, collapsed ? { ...expanded, collapsed: true as const } : expanded]];
-      });
-      return changed.length ? { tabs: { ...s.tabs, ...Object.fromEntries(changed) } } : {};
     }),
   setMapColumns: (id, columns) =>
     set((s) => {

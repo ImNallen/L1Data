@@ -117,7 +117,7 @@ export function CommandPalette() {
     if (useWorkspace.getState().overlay.kind !== "none") return;
     const element = opener.current?.element;
     if (element instanceof HTMLElement && element.isConnected) element.focus();
-    // A command such as Collapse cell can remove the editor the panel was opened from.
+    // A command such as Next cell can replace the editor the panel was opened from.
     else if (useWorkspace.getState().screen.kind === "workspace") focusActiveCell();
   };
 

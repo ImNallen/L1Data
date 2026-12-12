@@ -83,7 +83,6 @@ function FullView({ id, open }: { id: TabId; open: boolean }) {
           <SchemaCanvas
             map={map}
             mode={{ opens: "actualSize", wheel: "pans" }}
-            height="fill"
             testId={canvasId(id)}
             label={`Schema map of ${map.schema ?? "the default schema"}`}
             gestureHint={

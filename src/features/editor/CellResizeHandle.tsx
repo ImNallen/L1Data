@@ -1,29 +1,8 @@
 import { useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { flushSync } from "react-dom";
 import { handleLook } from "../../shell/ResizeHandle";
 import { clamp } from "./cellSizing";
 
 const STEP = 8;
-const DRAG_SLACK = "--notebook-drag-slack";
-
-let stopTrimming = () => {};
-
-/** Trims the drag slack to the room that holds scrollTop, and drops it once the notebook scrolls back above that room. */
-function releaseSlack(notebook: HTMLElement) {
-  const trim = () => {
-    const slack = parseFloat(notebook.style.getPropertyValue(DRAG_SLACK)) || 0;
-    const room = notebook.scrollTop + notebook.clientHeight - (notebook.scrollHeight - slack);
-    if (room > 0) notebook.style.setProperty(DRAG_SLACK, `${room}px`);
-    else stopTrimming();
-  };
-  stopTrimming = () => {
-    notebook.removeEventListener("scroll", trim);
-    notebook.style.removeProperty(DRAG_SLACK);
-    stopTrimming = () => {};
-  };
-  notebook.addEventListener("scroll", trim, { passive: true });
-  trim();
-}
 
 type CellResizeHandleProps = {
   label: string;
@@ -44,12 +23,6 @@ export function CellResizeHandle({ label, testId, value, min, max, lineColor, on
     e.currentTarget.setPointerCapture(e.pointerId);
     drag.current = { y: e.clientY, from: value, moved: false };
     setDragging(true);
-    const notebook = e.currentTarget.closest<HTMLElement>(".notebook-workspace");
-    const retained = parseFloat(notebook?.style.getPropertyValue(DRAG_SLACK) ?? "") || 0;
-    stopTrimming();
-    // Shrinking the last cell would pull the scroller's end up and clamp scrollTop, sliding the handle away from the pointer.
-    // Slack an earlier drag left behind may be what holds scrollTop now, so this drag's allowance adds to it.
-    notebook?.style.setProperty(DRAG_SLACK, `${retained + value - min}px`);
   };
   const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
     if (!drag.current) return;
@@ -57,19 +30,16 @@ export function CellResizeHandle({ label, testId, value, min, max, lineColor, on
     drag.current.moved = true;
     onResize(clamp(drag.current.from + e.clientY - drag.current.y, min, max));
   };
-  const onPointerEnd = (e: PointerEvent<HTMLDivElement>) => {
+  const onPointerEnd = () => {
     if (!drag.current) return;
     drag.current = null;
     setDragging(false);
-    const notebook = e.currentTarget.closest<HTMLElement>(".notebook-workspace");
-    if (notebook) releaseSlack(notebook);
   };
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const step = { ArrowUp: -STEP, ArrowDown: STEP }[e.key];
     if (step === undefined) return;
     e.preventDefault();
-    flushSync(() => onResize(clamp(value + step, min, max)));
-    e.currentTarget.scrollIntoView({ block: "nearest" });
+    onResize(clamp(value + step, min, max));
   };
   return (
     <div

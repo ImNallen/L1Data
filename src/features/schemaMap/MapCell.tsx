@@ -255,16 +255,15 @@ export function CanvasStatus({ map }: { map: SchemaMapView }) {
   );
 }
 
-export function MapCellBody({ map, height }: { map: SchemaMapView; height: number }) {
+export function MapCellBody({ map }: { map: SchemaMapView }) {
   const find = useRef<HTMLInputElement>(null);
   return (
-    <div className="border-t border-border" onKeyDown={(e) => findShortcut(e, find)}>
+    <div className="flex h-full flex-col border-t border-border" onKeyDown={(e) => findShortcut(e, find)}>
       <MapToolbar map={map} findRef={find} />
-      <div className="relative">
+      <div className="relative min-h-0 flex-1">
         <SchemaCanvas
           map={map}
-          mode={{ opens: "fitWidth", wheel: "scrollsPage" }}
-          height={height}
+          mode={{ opens: "fitWidth", wheel: "movesCells" }}
           testId={`map-cell-${map.tab.id}`}
           label={`Schema map of ${map.schema ?? "the default schema"}`}
         />
