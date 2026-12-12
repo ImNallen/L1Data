@@ -173,7 +173,8 @@ export class CellWheel {
     clearTimeout(this.#notch);
     if (owner === "spent") return;
     const neighbor = this.#neighbor(Math.sign(gesture.pull));
-    if (!neighbor) return;
+    // Past the first or last cell, cells pulled the other way earlier in the gesture still settle back.
+    if (!neighbor) return void (this.#quiet = setTimeout(() => this.#animate(), QUIET_MS));
     if (carriesOn(gesture.pull, neighbor.distance)) return this.#carryOn(neighbor.id);
     if (isNotch(gesture)) {
       // Following a notch at once would jump the cells before they glide. If more events come, the next one makes up for it.

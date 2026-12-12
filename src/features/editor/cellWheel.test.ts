@@ -106,6 +106,12 @@ it("follows a short swipe and springs back", () => {
   expect([scroller.scrollTop, went]).toEqual([0, []]);
 });
 
+it("springs back when a swipe turns back past the first cell", () => {
+  swipe(2, 10, -10, -10, -10);
+  vi.advanceTimersByTime(1500);
+  expect([scroller.scrollTop, scroller.dataset.moving, went]).toEqual([0, undefined, []]);
+});
+
 it("moves one cell for a swipe, however long its momentum runs", () => {
   swipe(2, 10, ...Array.from({ length: 20 }, () => 40), ...Array.from({ length: 30 }, (_, i) => 39 - i));
   expect(went).toEqual(["b"]);
